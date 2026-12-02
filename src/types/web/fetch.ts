@@ -6,6 +6,7 @@ import {
   FetchCacheOptions,
 } from "./common";
 import { BrandingProfile } from "./branding";
+import { FetchActionReplay, FetchActionsOptions } from "./actions";
 
 export type FetchStatus = "completed" | "failed" | "pending" | "running";
 
@@ -16,6 +17,7 @@ export interface FetchParams {
   browser?: FetchBrowserOptions;
   navigation?: FetchNavigationOptions;
   cache?: FetchCacheOptions;
+  actions?: FetchActionsOptions;
 }
 
 export interface FetchResponseData {
@@ -36,6 +38,8 @@ export interface FetchResponseData {
   screenshot?: string;
   json?: Record<string, any>;
   branding?: BrandingProfile;
+  /** Present when the request included `actions`. */
+  actionReplay?: FetchActionReplay;
 }
 
 export interface FetchResponse {

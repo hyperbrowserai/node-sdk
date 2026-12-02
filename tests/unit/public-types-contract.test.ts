@@ -15,7 +15,10 @@ import type {
   CreateSandboxImageBuildParams,
   CreateSessionParams,
   CreateSessionProfile,
+  FetchActionReplay,
+  FetchActionStep,
   FetchBrowserOptions,
+  FetchParams,
   OperatingSystem,
   GetBatchScrapeJobParams,
   GetWebCrawlJobParams,
@@ -207,6 +210,69 @@ describe("public type compatibility", () => {
       boolean | undefined
     >();
     expectTypeOf<SessionLaunchState["disableSoftwareWebGL"]>().toEqualTypeOf<boolean | undefined>();
+  });
+
+  test("exposes every fetch action step and the actionReplay response on fetch", () => {
+    const steps: FetchActionStep[] = [
+      { type: "click", selector: "#go", button: "right", doubleClick: true, timeoutMs: 1000 },
+      { type: "click", selector: "#go" },
+      { type: "type", selector: "input", text: "hi", delayMs: 10, clear: true, timeoutMs: 1000 },
+      { type: "type", selector: "input", text: "hi" },
+      { type: "scroll", deltaY: 400, deltaX: 10, timeoutMs: 1000 },
+      { type: "scroll", deltaY: 400 },
+      { type: "scroll", to: "end", timeoutMs: 1000 },
+      { type: "wait", until: "duration", durationMs: 500 },
+      { type: "wait", until: "selector", selector: ".ready", state: "hidden", timeoutMs: 1000 },
+      { type: "wait", until: "selector", selector: ".ready" },
+      { type: "wait", until: "state", state: "networkidle", timeoutMs: 1000, idleTimeMs: 250 },
+      { type: "js", code: "document.title", timeoutMs: 1000 },
+    ];
+    const params: FetchParams = {
+      url: "https://example.com",
+      actions: { mode: "bestEffort", timeoutMs: 20_000, steps },
+    };
+    const minimal: FetchParams = {
+      url: "https://example.com",
+      actions: {
+        mode: "strict",
+        steps: [
+          { type: "wait", until: "selector", selector: "#app", timeoutMs: 5000 },
+          { type: "js", code: "window.scrollTo(0, 0)" },
+        ],
+      },
+    };
+    const replay: FetchActionReplay = {
+      strictMode: false,
+      failures: [
+        {
+          stepIndex: 1,
+          step: { type: "js", code: "[redacted]" },
+          pageUrlAtFailure: "https://example.com/",
+          timeoutMsApplied: 1000,
+          timedOut: true,
+          error: { name: "HardTimeoutError", message: "timed out" },
+        },
+      ],
+      results: [{ stepIndex: 0, value: "Example" }],
+    };
+    const data: FetchResponseData = { actionReplay: replay };
+
+    expect(JSON.parse(JSON.stringify(params)).actions.steps).toHaveLength(steps.length);
+    expect(minimal.actions?.mode).toBe("strict");
+    expect(data.actionReplay?.failures[0].timedOut).toBe(true);
+    expectTypeOf<NonNullable<FetchParams["actions"]>["mode"]>().toEqualTypeOf<
+      "strict" | "bestEffort" | undefined
+    >();
+    expectTypeOf<FetchResponseData["actionReplay"]>().toEqualTypeOf<FetchActionReplay | undefined>();
+    expectTypeOf<FetchActionStep["type"]>().toEqualTypeOf<
+      "click" | "type" | "scroll" | "wait" | "js"
+    >();
+    // @ts-expect-error selector waits need a selector
+    const _badWait: FetchActionStep = { type: "wait", until: "selector" };
+    // @ts-expect-error duration waits do not accept timeoutMs
+    const _badDuration: FetchActionStep = { type: "wait", until: "duration", durationMs: 1, timeoutMs: 1 };
+    void _badWait;
+    void _badDuration;
   });
 
   test("includes public server region and status values", () => {
