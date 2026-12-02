@@ -428,6 +428,28 @@ export {
 } from "./computer-action";
 export { FetchParams, FetchResponse, FetchResponseData, FetchStatus } from "./web/fetch";
 export {
+  FetchActionsMode,
+  FetchActionClickButton,
+  FetchActionWaitSelectorState,
+  FetchActionWaitLoadState,
+  FetchActionScrollTarget,
+  FetchActionClick,
+  FetchActionType,
+  FetchActionScrollBy,
+  FetchActionScrollTo,
+  FetchActionScroll,
+  FetchActionWaitDuration,
+  FetchActionWaitSelector,
+  FetchActionWaitState,
+  FetchActionWait,
+  FetchActionJs,
+  FetchActionStep,
+  FetchActionsOptions,
+  FetchActionReplayFailure,
+  FetchActionReplayResult,
+  FetchActionReplay,
+} from "./web/actions";
+export {
   StartBatchFetchJobParams,
   GetBatchFetchJobParams,
   StartBatchFetchJobResponse,
