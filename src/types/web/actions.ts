@@ -83,7 +83,8 @@ export interface FetchActionsOptions {
   timeoutMs?: number;
   /**
    * `strict` fails the fetch on the first failing step. `bestEffort` records the
-   * failure in `actionReplay` and continues. Defaults to `strict`.
+   * failure in `actionReplay` and continues, except that exceeding the total
+   * `timeoutMs` still fails the fetch. Defaults to `strict`.
    */
   mode?: FetchActionsMode;
 }
@@ -103,7 +104,7 @@ export interface FetchActionReplayFailure {
 
 export interface FetchActionReplayResult {
   stepIndex: number;
-  /** Return value of the step, e.g. the result of a `js` step. */
+  /** Value returned by the step. Only `js` steps produce results. */
   value: unknown;
 }
 
