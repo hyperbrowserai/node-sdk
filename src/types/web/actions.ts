@@ -91,7 +91,7 @@ export interface FetchActionsOptions {
 
 export interface FetchActionReplayFailure {
   stepIndex: number;
-  /** The failing step as the server echoes it; `text` and `code` are redacted. */
+  /** The step that failed. `text` and `code` values are returned as "[REDACTED]". */
   step: Record<string, unknown>;
   pageUrlAtFailure?: string;
   timeoutMsApplied: number;
