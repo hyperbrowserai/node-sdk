@@ -238,6 +238,7 @@ export interface CreateSessionParams {
   operatingSystems?: OperatingSystem[];
   device?: ("desktop" | "mobile")[];
   platform?: Platform[];
+  /** @deprecated The session API ignores this option. Browser language is not currently configurable. */
   locales?: ISO639_1[];
   screen?: ScreenConfig;
   solveCaptchas?: boolean;

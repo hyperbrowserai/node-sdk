@@ -28,6 +28,7 @@ import { HyperbrowserClient as Hyperbrowser, HyperbrowserError } from "../../src
 import { WebsiteExtractTool } from "../../src/tools";
 import type {
   CreateSessionParams,
+  ISO639_1,
   ProxyRoute,
   SessionLaunchState,
   SessionWebBotAuth,
@@ -52,6 +53,20 @@ test("session creation sends webBotAuth as given", async () => {
     await sdk.sessions.create(params);
     expect(lastBody()).toEqual(params);
   }
+});
+
+test("session creation still sends deprecated locales unchanged", async () => {
+  fetchMock.mockImplementation(() => Promise.resolve(respond({ id: "session" })));
+  const sdk = client();
+  for (const params of [
+    {},
+    { locales: [] },
+    { locales: ["fr", "de"] },
+  ] satisfies CreateSessionParams[]) {
+    await sdk.sessions.create(params);
+    expect(lastBody()).toEqual(params);
+  }
+  expectTypeOf<CreateSessionParams["locales"]>().toEqualTypeOf<ISO639_1[] | undefined>();
 });
 
 test("session creation sends proxyRoutes in order", async () => {

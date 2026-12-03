@@ -469,6 +469,7 @@ export type OperatingSystem = "windows" | "android" | "macos" | "linux" | "ios";
 
 export type Platform = "chrome" | "firefox" | "safari" | "edge";
 
+/** @deprecated Only used by the ignored `CreateSessionParams.locales` option. */
 export type ISO639_1 =
   | "aa"
   | "ab"
