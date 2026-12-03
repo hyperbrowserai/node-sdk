@@ -54,6 +54,18 @@ test("session creation sends webBotAuth as given", async () => {
   }
 });
 
+test("session creation still sends deprecated fingerprint options unchanged", async () => {
+  fetchMock.mockImplementation(() => Promise.resolve(respond({ id: "session" })));
+  const params = {
+    operatingSystems: ["macos"],
+    device: ["desktop", "mobile"],
+    platform: ["chrome", "firefox", "safari", "edge"],
+    screen: { width: 1440, height: 900 },
+  } satisfies CreateSessionParams;
+  await client().sessions.create(params);
+  expect(lastBody()).toEqual(params);
+});
+
 test("session creation sends proxyRoutes in order", async () => {
   fetchMock.mockImplementation(() => Promise.resolve(respond({ id: "session" })));
   const params = {

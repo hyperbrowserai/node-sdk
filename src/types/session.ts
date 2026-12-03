@@ -236,7 +236,9 @@ export interface CreateSessionParams {
   proxyState?: State;
   proxyCity?: string;
   operatingSystems?: OperatingSystem[];
+  /** @deprecated The session API ignores this option. Use `operatingSystems` for fingerprint OS and `screen` for dimensions. */
   device?: ("desktop" | "mobile")[];
+  /** @deprecated The session API ignores this option; it does not switch browser engines. Use `operatingSystems` for fingerprint OS and `screen` for dimensions. */
   platform?: Platform[];
   locales?: ISO639_1[];
   screen?: ScreenConfig;
