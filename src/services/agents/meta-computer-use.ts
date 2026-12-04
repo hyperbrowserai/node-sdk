@@ -2,7 +2,7 @@ import { HyperbrowserError } from "../../client";
 import { BasicResponse } from "../../types";
 import { POLLING_ATTEMPTS } from "../../types/constants";
 import { sleep } from "../../utils";
-import { BaseService } from "../base";
+import { AgentTaskListService } from "./base";
 import {
   MetaComputerUseTaskResponse,
   MetaComputerUseTaskStatusResponse,
@@ -10,7 +10,10 @@ import {
   StartMetaComputerUseTaskResponse,
 } from "../../types/agents/meta-computer-use";
 
-export class MetaComputerUseService extends BaseService {
+export class MetaComputerUseService extends AgentTaskListService {
+  protected readonly taskPath = "meta-computer-use";
+  protected readonly taskLabel = "meta-computer-use";
+
   /**
    * Start a new Meta Computer Use task job
    * @param params The parameters for the task job

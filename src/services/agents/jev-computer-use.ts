@@ -2,7 +2,7 @@ import { HyperbrowserError } from "../../client";
 import { BasicResponse } from "../../types";
 import { POLLING_ATTEMPTS } from "../../types/constants";
 import { sleep } from "../../utils";
-import { BaseService } from "../base";
+import { AgentTaskListService } from "./base";
 import {
   JevComputerUseTaskResponse,
   JevComputerUseTaskStatusResponse,
@@ -10,7 +10,10 @@ import {
   StartJevComputerUseTaskResponse,
 } from "../../types/agents/jev-computer-use";
 
-export class JevComputerUseService extends BaseService {
+export class JevComputerUseService extends AgentTaskListService {
+  protected readonly taskPath = "jev";
+  protected readonly taskLabel = "jev";
+
   /**
    * Start a new Jev Computer Use task job
    * @param params The parameters for the task job

@@ -2,7 +2,7 @@ import { HyperbrowserError } from "../../client";
 import { BasicResponse } from "../../types";
 import { POLLING_ATTEMPTS } from "../../types/constants";
 import { sleep } from "../../utils";
-import { BaseService } from "../base";
+import { AgentTaskListService } from "./base";
 import {
   GrokComputerUseTaskResponse,
   GrokComputerUseTaskStatusResponse,
@@ -10,7 +10,10 @@ import {
   StartGrokComputerUseTaskResponse,
 } from "../../types/agents/grok-computer-use";
 
-export class GrokComputerUseService extends BaseService {
+export class GrokComputerUseService extends AgentTaskListService {
+  protected readonly taskPath = "grok-computer-use";
+  protected readonly taskLabel = "grok-computer-use";
+
   /**
    * Start a new Grok Computer Use task job
    * @param params The parameters for the task job
