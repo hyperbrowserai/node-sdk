@@ -85,15 +85,22 @@ export class WebsiteCrawlTool {
   }
 }
 
+export type WebsiteExtractToolParams = Omit<StartExtractJobParams, "schema"> & {
+  schema?: StartExtractJobParams["schema"] | string;
+};
+
 export class WebsiteExtractTool {
   static openaiToolDefinition = EXTRACT_TOOL_OPENAI;
   static anthropicToolDefinition = EXTRACT_TOOL_ANTHROPIC;
 
-  static async runnable(hb: HyperbrowserClient, params: StartExtractJobParams): Promise<string> {
+  static async runnable(
+    hb: HyperbrowserClient,
+    params: WebsiteExtractToolParams
+  ): Promise<string> {
     const requestParams: StartExtractJobParams =
-      params.schema && typeof params.schema === "string"
-        ? { ...params, schema: JSON.parse(params.schema) }
-        : { ...params };
+      typeof params.schema === "string"
+        ? { ...params, schema: params.schema ? JSON.parse(params.schema) : undefined }
+        : { ...params, schema: params.schema };
     const resp = await hb.extract.startAndWait(requestParams);
     return resp.data ? JSON.stringify(resp.data) : "";
   }
