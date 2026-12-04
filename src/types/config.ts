@@ -3,7 +3,7 @@ export interface HyperbrowserConfig {
   apiKey?: string;
 
   /**
-   * Control-plane origin used for API and OAuth requests.
+   * Control-plane base URL used for API and OAuth requests.
    * Falls back to `HYPERBROWSER_BASE_URL`.
    * A trailing `/api` is normalized away for compatibility with existing configs.
    */

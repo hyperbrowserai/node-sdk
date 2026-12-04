@@ -44,7 +44,10 @@ export function normalizeProfile(value?: string | null): string {
 }
 
 export function normalizeControlPlaneBaseUrl(value?: string | null): string {
-  const normalized = normalizeText(value).replace(/\/+$/, "").replace(/\/api$/, "");
+  const normalized = normalizeText(value)
+    .replace(/\/+$/, "")
+    .replace(/\/api$/, "")
+    .replace(/\/+$/, "");
   if (!normalized) {
     return normalized;
   }
@@ -60,9 +63,9 @@ export function normalizeControlPlaneBaseUrl(value?: string | null): string {
     });
   }
 
-  if ((parsed.pathname && parsed.pathname !== "/") || parsed.search || parsed.hash) {
+  if (parsed.search || parsed.hash) {
     throw new ControlAuthError(
-      `Control-plane base URL must be an origin (scheme + host [+ port]) with no path, query, or fragment: ${normalized}`,
+      `Control-plane base URL must not include a query or fragment: ${normalized}`,
       {
         code: "invalid_base_url",
         retryable: false,
@@ -95,7 +98,8 @@ export function normalizePositiveInteger(
 }
 
 export function resolveOAuthTokenUrl(baseUrl: string): string {
-  return new URL("/oauth/token", `${baseUrl}/`).toString();
+  const normalized = normalizeControlPlaneBaseUrl(baseUrl);
+  return new URL("oauth/token", `${normalized}/`).toString();
 }
 
 export function redactSensitiveDetails<T>(value: T): T {

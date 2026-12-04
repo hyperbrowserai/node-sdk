@@ -5,7 +5,7 @@ export type OAuthSessionFile = {
   token_type?: string;
   access_token: string;
   refresh_token: string;
-  expiry: string;
+  expiry?: string;
   scope?: string;
   refresh_token_expiry?: string;
 };

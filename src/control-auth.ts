@@ -162,7 +162,7 @@ export class ControlPlaneAuthManager {
     return {
       response: await fetch(url, {
         ...requestInit,
-        timeout,
+        timeout: requestInit.timeout ?? timeout,
         headers: {
           ...(requestInit.headers as Record<string, string> | undefined),
           ...authorization.headers,

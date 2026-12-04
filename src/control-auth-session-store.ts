@@ -107,17 +107,20 @@ export function buildRefreshedOAuthSession(
     });
   }
 
+  const previousRefreshToken = normalizeText(previous.refresh_token);
   const nextRefreshToken =
     normalizeText(typeof payload.refresh_token === "string" ? payload.refresh_token : "") ||
-    normalizeText(previous.refresh_token);
+    previousRefreshToken;
   const nextTokenType =
     normalizeText(typeof payload.token_type === "string" ? payload.token_type : "") ||
     normalizeText(previous.token_type) ||
     "Bearer";
-  const expiresAt = deriveOAuthExpiry(payload, "expires_in") || normalizeText(previous.expiry);
+  const expiresAt = deriveOAuthExpiry(payload, "expires_in");
   const refreshTokenExpiry =
     deriveOAuthExpiry(payload, "refresh_token_expires_in") ||
-    normalizeText(previous.refresh_token_expiry);
+    (nextRefreshToken === previousRefreshToken
+      ? normalizeText(previous.refresh_token_expiry) || undefined
+      : undefined);
 
   return {
     version: previous.version,
@@ -130,7 +133,7 @@ export function buildRefreshedOAuthSession(
     scope:
       normalizeText(typeof payload.scope === "string" ? payload.scope : "") ||
       normalizeText(previous.scope),
-    refresh_token_expiry: refreshTokenExpiry || undefined,
+    refresh_token_expiry: refreshTokenExpiry,
   };
 }
 
@@ -185,7 +188,7 @@ function validateOAuthSession(session: OAuthSessionFile, expectedBaseUrl?: strin
       retryable: false,
     });
   }
-  if (!parseTimestamp(session.expiry)) {
+  if (normalizeText(session.expiry) !== "" && !parseTimestamp(session.expiry)) {
     throw new ControlAuthError("Saved OAuth session has an invalid expiry", {
       code: "oauth_session_invalid",
       retryable: false,
@@ -212,9 +215,12 @@ function validateOAuthSession(session: OAuthSessionFile, expectedBaseUrl?: strin
 }
 
 function isAccessTokenUsable(session: OAuthSessionFile): boolean {
-  const expiry = parseTimestamp(session.expiry);
-  if (!expiry || normalizeText(session.access_token) === "") {
+  if (normalizeText(session.access_token) === "") {
     return false;
+  }
+  const expiry = parseTimestamp(session.expiry);
+  if (!expiry) {
+    return true;
   }
   return expiry.getTime() - Date.now() > OAUTH_REFRESH_EARLY_EXPIRY_MS;
 }
