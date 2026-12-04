@@ -9,7 +9,11 @@ import {
   SecretProcessStartPayload,
   SecretProcessStartResponse,
 } from "../sandbox/process";
-import { serializeSecretReferences } from "../sandbox/secret-references";
+import {
+  serializeOnePassword,
+  serializeSecretReferences,
+  serializeVaultSource,
+} from "../sandbox/secret-references";
 import { SandboxTerminalApi } from "../sandbox/terminal";
 import {
   buildDockerImageFromDockerfile,
@@ -203,8 +207,8 @@ const serializeCreateSandboxParams = (params: CreateSandboxParams): Record<strin
   }
   if (typeof params.imageName === "string") {
     const secrets = serializeSecretReferences(params.secrets);
-    const vault = params.vault;
-    const onePassword = params.onePassword;
+    const vault = serializeVaultSource(params.vault);
+    const onePassword = serializeOnePassword(params.onePassword);
     // The startup command with secrets runs only in Firecracker sandboxes.
     if (
       (secrets !== undefined || vault !== undefined || onePassword !== undefined) &&
@@ -523,6 +527,10 @@ export class SandboxHandle {
     return (this.detail.exposedPorts ?? []).map((entry) => ({ ...entry }));
   }
 
+  get startupSecrets(): SandboxDetail["startupSecrets"] {
+    return this.detail.startupSecrets?.map((entry) => ({ ...entry }));
+  }
+
   toJSON(): SandboxDetail {
     return { ...this.detail };
   }
@@ -778,18 +786,6 @@ export class SandboxHandle {
     }
 
     return { ...this.runtimeSession };
-  }
-
-  private applyRuntimeSession(session: SandboxRuntimeState) {
-    this.runtimeSession = { ...session };
-    this.detail = {
-      ...this.detail,
-      status: session.status,
-      region: session.region,
-      runtime: session.runtime,
-      token: session.token,
-      tokenExpiresAt: session.tokenExpiresAt,
-    };
   }
 
   private clearRuntimeSession(status: SandboxDetail["status"] = this.detail.status) {

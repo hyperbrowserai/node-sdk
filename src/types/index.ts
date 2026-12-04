@@ -15,7 +15,13 @@ export {
   ScrapeJobResponse,
   ScrapeOptions,
   ScrapeJobStatusResponse,
+  StartBatchScrapeJobParams,
+  StartBatchScrapeJobResponse,
   BatchScrapeJobStatusResponse,
+  BatchScrapeJobResponse,
+  GetBatchScrapeJobParams,
+  ScrapedPage,
+  ScreenshotOptions,
   StorageStateOptions,
 } from "./scrape";
 export {
@@ -136,6 +142,7 @@ export {
   SessionListParams,
   SessionListResponse,
   ScreenConfig,
+  CreateSessionProfile,
   CaptchaEvaluationPageResult,
   CaptchaEvaluationParams,
   CaptchaEvaluationResponse,
@@ -144,6 +151,7 @@ export {
   CaptchaSolverType,
   CreateSessionParams,
   CreateSessionSnapshotResponse,
+  SessionRecording,
   GetSessionDownloadsUrlResponse,
   GetSessionVideoRecordingUrlResponse,
   GetSessionRecordingUrlResponse,
@@ -181,7 +189,9 @@ export {
   SandboxVolumeMountType,
   SandboxVolumeMount,
   SandboxSecretReference,
+  SandboxStoredSecretReference,
   SandboxSecrets,
+  SandboxVaultSource,
   SandboxResolvedSecret,
   SandboxStoredSecretBinding,
   SandboxOnePasswordBinding,
@@ -281,6 +291,7 @@ export {
 export {
   SecretValue,
   SecretType,
+  SecretProtection,
   SecretBrowserMetadata,
   SecretMetadata,
   UpdateSecretMetadata,
@@ -295,10 +306,21 @@ export {
   SecretListResponse,
   SecretDeleteResult,
   SecretVersionDeleteResult,
+  WrappedSecretVersion,
+  UnwrappedSecretReference,
+  UnwrapSecretOptions,
+  AddSecretVersionOptions,
+  ReplaceSecretVersionWrappingParams,
+  RewrapSecretParams,
 } from "./secret";
+export { SessionCredential, SessionCredentialSource, SessionVault } from "./credential";
+export type {
+  CustomerKey,
+  CustomerKeyAlgorithm,
+  CustomerKeyInput,
+  CustomerKeyOptions,
+} from "../customer-key";
 export {
-  SessionCredential,
-  SessionCredentialSource,
   CredentialFillField,
   CredentialFillRef,
   CredentialFillOnePassword,
@@ -317,6 +339,10 @@ export {
   VaultListParams,
   VaultListResponse,
   VaultDeleteResult,
+  WrappedVault,
+  WrappedVaultEntry,
+  VaultUnwrappedEntry,
+  VaultReference,
 } from "./vault";
 export {
   CreateProfileParams,
@@ -404,6 +430,28 @@ export {
 } from "./computer-action";
 export { FetchParams, FetchResponse, FetchResponseData, FetchStatus } from "./web/fetch";
 export {
+  FetchActionsMode,
+  FetchActionClickButton,
+  FetchActionWaitSelectorState,
+  FetchActionWaitLoadState,
+  FetchActionScrollTarget,
+  FetchActionClick,
+  FetchActionType,
+  FetchActionScrollBy,
+  FetchActionScrollTo,
+  FetchActionScroll,
+  FetchActionWaitDuration,
+  FetchActionWaitSelector,
+  FetchActionWaitState,
+  FetchActionWait,
+  FetchActionJs,
+  FetchActionStep,
+  FetchActionsOptions,
+  FetchActionReplayFailure,
+  FetchActionReplayResult,
+  FetchActionReplay,
+} from "./web/actions";
+export {
   StartBatchFetchJobParams,
   GetBatchFetchJobParams,
   StartBatchFetchJobResponse,
@@ -411,6 +459,15 @@ export {
   BatchFetchJobResponse,
   BatchFetchJobStatus,
 } from "./web/batch-fetch";
+export {
+  WebCrawlJobStatus,
+  WebCrawlOptions,
+  StartWebCrawlJobParams,
+  GetWebCrawlJobParams,
+  StartWebCrawlJobResponse,
+  WebCrawlJobStatusResponse,
+  WebCrawlJobResponse,
+} from "./web/crawl";
 export {
   WebSearchParams,
   WebSearchResponse,

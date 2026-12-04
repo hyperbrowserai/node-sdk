@@ -1,7 +1,9 @@
 import { describe, expect, expectTypeOf, test } from "vitest";
 import type {
+  BatchScrapeJobResponse,
   ClickActionParams,
   DragActionParams,
+  FetchResponseData,
   ScrollActionParams,
   ScrollAtCursorActionParams,
   ComputerActionParams,
@@ -11,6 +13,17 @@ import type {
   ComputerActionResponseDataCursorPosition,
   CompleteSandboxImageBuildParams,
   CreateSandboxImageBuildParams,
+  CreateSessionParams,
+  CreateSessionProfile,
+  FetchActionReplay,
+  FetchActionStep,
+  FetchBrowserOptions,
+  FetchParams,
+  OperatingSystem,
+  GetBatchScrapeJobParams,
+  GetWebCrawlJobParams,
+  PageData,
+  SessionLaunchState,
   Sandbox,
   SandboxExecParams,
   SandboxImageBuildInputFormat,
@@ -21,9 +34,22 @@ import type {
   SandboxNetworkPolicy,
   SandboxSnapshotListResponse,
   SandboxSnapshotSummary,
+  ScrapedPage,
+  ScreenshotOptions,
+  Session,
+  SessionProfile,
+  SessionRecording,
   SessionRegion,
   SessionStatus,
+  StartBatchScrapeJobParams,
+  StartBatchScrapeJobResponse,
+  StartWebCrawlJobParams,
+  StartWebCrawlJobResponse,
   VolumeListResponse,
+  WebCrawlJobResponse,
+  WebCrawlJobStatus,
+  WebCrawlJobStatusResponse,
+  WebCrawlOptions,
 } from "../../src/types";
 import { ComputerAction } from "../../src/types";
 import { ComputerActionService } from "../../src/services/computer-action";
@@ -61,7 +87,9 @@ function actionConsumer(params: ComputerActionParams): string {
 describe("public type compatibility", () => {
   test("accepts sandbox and snapshot objects created before secrets metadata existed", () => {
     expectTypeOf<Omit<Sandbox, "containsSecrets">>().toExtend<Sandbox>();
-    expectTypeOf<Omit<SandboxSnapshotSummary, "containsSecrets">>().toExtend<SandboxSnapshotSummary>();
+    expectTypeOf<
+      Omit<SandboxSnapshotSummary, "containsSecrets">
+    >().toExtend<SandboxSnapshotSummary>();
   });
 
   test("exports cursor-position requests and typed coordinates with optional pointer modifiers", () => {
@@ -147,6 +175,106 @@ describe("public type compatibility", () => {
     expectTypeOf<Sandbox["network"]>().toEqualTypeOf<SandboxNetworkPolicy | null | undefined>();
   });
 
+  test("exposes the HTTP status and final URL of fetched pages as optional fields", () => {
+    const withoutStatusFields: FetchResponseData = { markdown: "# Title" };
+    const blockedPage: PageData = {
+      url: "https://example.com/old",
+      status: "completed",
+      statusCode: 403,
+      finalUrl: "https://example.com/blocked",
+    };
+
+    expect(withoutStatusFields.statusCode).toBeUndefined();
+    expect(blockedPage.statusCode).toBe(403);
+    expectTypeOf<FetchResponseData["statusCode"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<FetchResponseData["finalUrl"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<PageData["statusCode"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<PageData["finalUrl"]>().toEqualTypeOf<string | undefined>();
+  });
+
+  test("exposes operatingSystem and disableSoftwareWebGL on fetch browser options, session creation and launch state", () => {
+    const browser: FetchBrowserOptions = { operatingSystem: "macos", disableSoftwareWebGL: true };
+    const session: CreateSessionParams = { disableSoftwareWebGL: true };
+    const launchState: SessionLaunchState = { disableSoftwareWebGL: true };
+
+    expect(browser.operatingSystem).toBe("macos");
+    expect(session.disableSoftwareWebGL).toBe(true);
+    expect(launchState.disableSoftwareWebGL).toBe(true);
+    expectTypeOf<FetchBrowserOptions["operatingSystem"]>().toEqualTypeOf<
+      OperatingSystem | undefined
+    >();
+    expectTypeOf<FetchBrowserOptions["disableSoftwareWebGL"]>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<CreateSessionParams["disableSoftwareWebGL"]>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<SessionLaunchState["disableSoftwareWebGL"]>().toEqualTypeOf<boolean | undefined>();
+  });
+
+  test("exposes every fetch action step and the actionReplay response on fetch", () => {
+    const steps: FetchActionStep[] = [
+      { type: "click", selector: "#go", button: "right", doubleClick: true, timeoutMs: 1000 },
+      { type: "click", selector: "#go" },
+      { type: "type", selector: "input", text: "hi", delayMs: 10, clear: true, timeoutMs: 1000 },
+      { type: "type", selector: "input", text: "hi" },
+      { type: "scroll", deltaY: 400, deltaX: 10, timeoutMs: 1000 },
+      { type: "scroll", deltaY: 400 },
+      { type: "scroll", to: "end", timeoutMs: 1000 },
+      { type: "wait", until: "duration", durationMs: 500 },
+      { type: "wait", until: "selector", selector: ".ready", state: "hidden", timeoutMs: 1000 },
+      { type: "wait", until: "selector", selector: ".ready" },
+      { type: "wait", until: "state", state: "networkidle", timeoutMs: 1000, idleTimeMs: 250 },
+      { type: "js", code: "document.title", timeoutMs: 1000 },
+    ];
+    const params: FetchParams = {
+      url: "https://example.com",
+      actions: { mode: "bestEffort", timeoutMs: 20_000, steps },
+    };
+    const minimal: FetchParams = {
+      url: "https://example.com",
+      actions: {
+        mode: "strict",
+        steps: [
+          { type: "wait", until: "selector", selector: "#app", timeoutMs: 5000 },
+          { type: "js", code: "window.scrollTo(0, 0)" },
+        ],
+      },
+    };
+    const replay: FetchActionReplay = {
+      strictMode: false,
+      failures: [
+        {
+          stepIndex: 1,
+          step: { type: "js", code: "[redacted]" },
+          pageUrlAtFailure: "https://example.com/",
+          timeoutMsApplied: 1000,
+          timedOut: true,
+          error: { name: "HardTimeoutError", message: "timed out" },
+        },
+      ],
+      results: [{ stepIndex: 0, value: "Example" }],
+    };
+    const data: FetchResponseData = { actionReplay: replay };
+
+    expect(JSON.parse(JSON.stringify(params)).actions.steps).toHaveLength(steps.length);
+    expect(minimal.actions?.mode).toBe("strict");
+    expect(data.actionReplay?.failures[0].timedOut).toBe(true);
+    expectTypeOf<NonNullable<FetchParams["actions"]>["mode"]>().toEqualTypeOf<
+      "strict" | "bestEffort" | undefined
+    >();
+    expectTypeOf<FetchResponseData["actionReplay"]>().toEqualTypeOf<FetchActionReplay | undefined>();
+    expectTypeOf<FetchActionStep["type"]>().toEqualTypeOf<
+      "click" | "type" | "scroll" | "wait" | "js"
+    >();
+    // @ts-expect-error selector waits need a selector
+    const _badWait: FetchActionStep = { type: "wait", until: "selector" };
+    // @ts-expect-error duration waits do not accept timeoutMs
+    const _badDuration: FetchActionStep = { type: "wait", until: "duration", durationMs: 1, timeoutMs: 1 };
+    void _badWait;
+    void _badDuration;
+  });
+
   test("includes public server region and status values", () => {
     const region: SessionRegion = "us";
     const status: SessionStatus = "close-error";
@@ -182,6 +310,33 @@ describe("public type compatibility", () => {
     expectTypeOf<"cancelled">().not.toExtend<SandboxImageBuildStatus>();
     expectTypeOf<"BUILDING">().not.toExtend<SandboxImageBuildStatus>();
     expectTypeOf<"canceled">().toExtend<SandboxImageBuildStatus>();
+  });
+
+  test("exports web crawl, batch scrape, and session types from root types barrel", () => {
+    expectTypeOf<WebCrawlJobStatus>().toEqualTypeOf<
+      "pending" | "running" | "completed" | "failed"
+    >();
+    expectTypeOf<StartWebCrawlJobParams["crawlOptions"]>().toEqualTypeOf<
+      WebCrawlOptions | undefined
+    >();
+    expectTypeOf<GetWebCrawlJobParams["batchSize"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<StartWebCrawlJobResponse["jobId"]>().toEqualTypeOf<string>();
+    expectTypeOf<WebCrawlJobStatusResponse["status"]>().toEqualTypeOf<WebCrawlJobStatus>();
+    expectTypeOf<WebCrawlJobResponse["status"]>().toEqualTypeOf<WebCrawlJobStatus>();
+
+    expectTypeOf<StartBatchScrapeJobParams["urls"]>().toEqualTypeOf<string[]>();
+    expectTypeOf<StartBatchScrapeJobResponse["jobId"]>().toEqualTypeOf<string>();
+    expectTypeOf<BatchScrapeJobResponse["data"]>().toEqualTypeOf<ScrapedPage[] | undefined>();
+    expectTypeOf<GetBatchScrapeJobParams["page"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<ScreenshotOptions["fullPage"]>().toEqualTypeOf<boolean | undefined>();
+
+    expectTypeOf<SessionRecording["timestamp"]>().toEqualTypeOf<number>();
+    expectTypeOf<CreateSessionProfile["persistNetworkCache"]>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<SessionProfile["persistNetworkCache"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Session["duration"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<Session["proxyDataConsumed"]>().toEqualTypeOf<string | undefined>();
   });
 });
 

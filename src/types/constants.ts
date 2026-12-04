@@ -46,40 +46,57 @@ export type BrowserUseLlm =
   | "gpt-5"
   | "gpt-5-mini"
   | "claude-sonnet-5"
-  | "claude-sonnet-4-5"
   | "claude-sonnet-4-6"
   | "claude-haiku-5-5"
+  /** @deprecated Retires November 30, 2026; use "claude-sonnet-5". */
+  | "claude-sonnet-4-5"
+  /** @deprecated Retired; the API maps this to "claude-sonnet-5". */
   | "claude-sonnet-4-20250514"
+  /** @deprecated Retired; the API maps this to "claude-sonnet-5". */
   | "claude-3-7-sonnet-20250219"
+  /** @deprecated Retired; the API maps this to "claude-sonnet-5". */
   | "claude-3-5-sonnet-20241022"
+  /** @deprecated Retired; the API maps this to "claude-sonnet-5". */
   | "claude-3-5-haiku-20241022"
   | "gemini-2.0-flash"
   | "gemini-2.5-flash"
+  | "gemini-4-hydrogen"
   | "gemini-3.8-flash";
 
 export type ClaudeComputerUseLlm =
   | "claude-opus-5-5"
+  | "claude-fable-5-2"
   | "claude-fable-5-1"
   | "claude-opus-5"
-  | "claude-opus-4-5"
-  | "claude-opus-4-6"
-  | "claude-opus-4-7"
   | "claude-opus-4-8"
-  | "claude-haiku-5-5"
-  | "claude-haiku-4-5-20251001"
+  | "claude-opus-4-7"
+  | "claude-opus-4-6"
+  | "claude-opus-4-5"
   | "claude-sonnet-5-5"
   | "claude-sonnet-5"
-  | "claude-sonnet-4-5"
   | "claude-sonnet-4-6"
+  | "claude-haiku-5-5"
+  | "claude-haiku-4-5-20251001"
+  /** @deprecated Retires November 30, 2026; use "claude-sonnet-5-5". */
+  | "claude-sonnet-4-5"
+  /** @deprecated Retired; the API maps this to "claude-sonnet-4-6". */
   | "claude-sonnet-4-20250514"
-  | "claude-3-7-sonnet-20250219";
+  /** @deprecated Retired; the API maps this to "claude-sonnet-4-6". */
+  | "claude-3-7-sonnet-20250219"
+  /** @deprecated Retired; the API maps this to "claude-opus-4-8". */
+  | "claude-opus-4-20250514"
+  /** @deprecated Retired legacy ID; the API maps this to "claude-opus-4-8". */
+  | "claude-4-opus-20250514";
 
 export type ClaudeComputerUseReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type CuaLlm =
   | "computer-use-preview"
+  | "gpt-6.2-astra"
+  | "gpt-6.2-sol"
   | "gpt-6-astra"
   | "gpt-6.1-sol"
+  | "gpt-6.1-terra"
   | "gpt-6-sol"
   | "gpt-6-luna"
   | "gpt-5.6-sol"
@@ -94,6 +111,9 @@ export type CuaReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | 
 export type HyperAgentVersion = "0.8.0" | "1.1.0";
 
 export type HyperAgentLlm =
+  | "gpt-6.2-sol"
+  | "gpt-6.1-terra"
+  | "gpt-6-luna"
   | "gpt-5.6-luna"
   | "gpt-5.5"
   | "gpt-5.2"
@@ -106,15 +126,20 @@ export type HyperAgentLlm =
   | "gpt-4.1-mini"
   | "gpt-4.1-nano"
   | "claude-sonnet-5"
-  | "claude-sonnet-4-5"
   | "claude-sonnet-4-6"
   | "claude-haiku-5-5"
+  /** @deprecated Retires November 30, 2026; use "claude-sonnet-5". */
+  | "claude-sonnet-4-5"
   | "gemini-2.5-flash"
+  | "gemini-4-hydrogen"
   | "gemini-3.8-flash"
   | "gemini-3.7-flash"
   | "gemini-3-flash-preview";
 
 export type GeminiComputerUseLlm =
+  | "gemini-4-neon"
+  | "gemini-4-hydrogen"
+  | "gemini-4-carbon"
   | "gemini-4-argon"
   | "gemini-3.8-flash"
   | "gemini-3.7-flash"
@@ -124,8 +149,9 @@ export type GeminiComputerUseLlm =
   | "gemini-3-flash-preview"
   | "gemini-2.5-computer-use-preview-10-2025";
 
-// Gemini 4 Argon, 3.8 Flash, and 3.7 Flash do not support "minimal".
-export type GeminiComputerUseReasoningEffort = "minimal" | "low" | "medium" | "high";
+// Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Carbon, Gemini 4 Argon, 3.8 Flash, and 3.7 Flash do not support "minimal".
+// Only Gemini 4 Neon and Gemini 4 Hydrogen support "xhigh".
+export type GeminiComputerUseReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export type GrokComputerUseLlm = "grok-4.7" | "grok-4.6" | "grok-4.5";
 

@@ -63,6 +63,11 @@ const startServer = async (
       return;
     }
 
+    if (request.method === "POST" && request.url === "/api/task/hyper-agent") {
+      sendJson(response, 200, { jobId: "hyper_agent_job_123", liveUrl: null });
+      return;
+    }
+
     if (request.method === "POST" && request.url === "/api/task/claude-computer-use") {
       sendJson(response, 200, { jobId: "claude_job_123", liveUrl: null });
       return;
@@ -381,6 +386,11 @@ describe("client HTTP integration", () => {
       llm: "claude-sonnet-5-5",
       reasoningEffort: "max",
     });
+    await client.agents.claudeComputerUse.start({
+      task: "Complete the task",
+      llm: "claude-fable-5-2",
+      reasoningEffort: "max",
+    });
 
     expect(started).toEqual({ jobId: "claude_job_123", liveUrl: null });
     expect(server.requests.map((request) => request.body)).toEqual([
@@ -394,10 +404,15 @@ describe("client HTTP integration", () => {
         llm: "claude-sonnet-5-5",
         reasoningEffort: "max",
       },
+      {
+        task: "Complete the task",
+        llm: "claude-fable-5-2",
+        reasoningEffort: "max",
+      },
     ]);
   });
 
-  test("Gemini Computer Use forwards Gemini 4 Argon and reasoning effort on start", async () => {
+  test("Gemini Computer Use forwards Gemini 4 Carbon, Gemini 4 Argon, and reasoning effort on start", async () => {
     const server = await startServer();
     servers.push(server);
     const client = new HyperbrowserClient({
@@ -411,6 +426,21 @@ describe("client HTTP integration", () => {
       reasoningEffort: "high",
       useCustomApiKeys: true,
       apiKeys: { google: "google-key" },
+    });
+    await client.agents.geminiComputerUse.start({
+      task: "Complete the task",
+      llm: "gemini-4-carbon",
+      reasoningEffort: "low",
+    });
+    await client.agents.geminiComputerUse.start({
+      task: "Complete the task",
+      llm: "gemini-4-hydrogen",
+      reasoningEffort: "xhigh",
+    });
+    await client.agents.geminiComputerUse.start({
+      task: "Complete the task",
+      llm: "gemini-4-neon",
+      reasoningEffort: "xhigh",
     });
     await client.agents.geminiComputerUse.start({
       task: "Complete the task",
@@ -435,6 +465,39 @@ describe("client HTTP integration", () => {
           reasoningEffort: "high",
           useCustomApiKeys: true,
           apiKeys: { google: "google-key" },
+        },
+      },
+      {
+        method: "POST",
+        url: "/api/task/gemini-computer-use",
+        apiKey: "test-api-key",
+        contentType: "application/json",
+        body: {
+          task: "Complete the task",
+          llm: "gemini-4-carbon",
+          reasoningEffort: "low",
+        },
+      },
+      {
+        method: "POST",
+        url: "/api/task/gemini-computer-use",
+        apiKey: "test-api-key",
+        contentType: "application/json",
+        body: {
+          task: "Complete the task",
+          llm: "gemini-4-hydrogen",
+          reasoningEffort: "xhigh",
+        },
+      },
+      {
+        method: "POST",
+        url: "/api/task/gemini-computer-use",
+        apiKey: "test-api-key",
+        contentType: "application/json",
+        body: {
+          task: "Complete the task",
+          llm: "gemini-4-neon",
+          reasoningEffort: "xhigh",
         },
       },
       {
@@ -601,7 +664,7 @@ describe("client HTTP integration", () => {
     ]);
   });
 
-  test("OpenAI CUA accepts GPT-6.1 Sol, GPT-6 Sol, and Luna models", async () => {
+  test("OpenAI CUA accepts GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Sol, and Luna models", async () => {
     const server = await startServer();
     servers.push(server);
     const client = new HyperbrowserClient({
@@ -613,6 +676,11 @@ describe("client HTTP integration", () => {
       task: "Complete the task",
       llm: "gpt-6.1-sol",
       reasoningEffort: "max",
+    });
+    await client.agents.cua.start({
+      task: "Complete the task",
+      llm: "gpt-6.1-terra",
+      reasoningEffort: "none",
     });
     await client.agents.cua.start({
       task: "Complete the task",
@@ -633,6 +701,11 @@ describe("client HTTP integration", () => {
       },
       {
         task: "Complete the task",
+        llm: "gpt-6.1-terra",
+        reasoningEffort: "none",
+      },
+      {
+        task: "Complete the task",
         llm: "gpt-6-sol",
         reasoningEffort: "max",
       },
@@ -641,6 +714,25 @@ describe("client HTTP integration", () => {
         llm: "gpt-6-luna",
         reasoningEffort: "none",
       },
+    ]);
+  });
+
+  test("HyperAgent accepts GPT-6.1 Terra", async () => {
+    const server = await startServer();
+    servers.push(server);
+    const client = new HyperbrowserClient({
+      apiKey: "test-api-key",
+      baseUrl: server.baseUrl,
+    });
+
+    await client.agents.hyperAgent.start({
+      task: "Complete the task",
+      llm: "gpt-6.1-terra",
+      version: "1.1.0",
+    });
+
+    expect(server.requests.map((request) => request.body)).toEqual([
+      { task: "Complete the task", llm: "gpt-6.1-terra", version: "1.1.0" },
     ]);
   });
 
