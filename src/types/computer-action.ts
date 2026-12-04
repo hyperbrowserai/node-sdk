@@ -10,10 +10,12 @@ export enum ComputerAction {
   PRESS_KEYS = "press_keys",
   MOVE_MOUSE = "move_mouse",
   SCREENSHOT = "screenshot",
+  CURSOR_POSITION = "cursor_position",
   SCROLL = "scroll",
   TYPE_TEXT = "type_text",
   GET_CLIPBOARD_TEXT = "get_clipboard_text",
   PUT_SELECTION_TEXT = "put_selection_text",
+  LIST_WINDOWS = "list_windows",
 }
 
 export type ComputerActionMouseButton = "left" | "right" | "middle" | "back" | "forward" | "wheel";
@@ -35,6 +37,7 @@ export interface ClickActionParams {
   y?: number;
   button?: ComputerActionMouseButton;
   numClicks?: number;
+  keys?: string[];
   returnScreenshot?: boolean;
 }
 
@@ -44,6 +47,7 @@ export interface ClickActionParams {
 export interface DragActionParams {
   action: ComputerAction.DRAG;
   path: Coordinate[];
+  keys?: string[];
   returnScreenshot?: boolean;
 }
 
@@ -73,6 +77,12 @@ export interface ScreenshotActionParams {
   action: ComputerAction.SCREENSHOT;
 }
 
+/** Parameters for reading the desktop cursor position. */
+export interface CursorPositionActionParams {
+  action: ComputerAction.CURSOR_POSITION;
+  returnScreenshot?: boolean;
+}
+
 /**
  * Parameters for scroll action
  */
@@ -80,10 +90,14 @@ export interface ScrollActionParams {
   action: ComputerAction.SCROLL;
   x: number;
   y: number;
+  keys?: string[];
   scrollX: number;
   scrollY: number;
   returnScreenshot?: boolean;
 }
+
+/** Parameters for scrolling without moving the desktop cursor. */
+export type ScrollAtCursorActionParams = Omit<ScrollActionParams, "x" | "y">;
 
 /**
  * Parameters for type text action
@@ -134,6 +148,14 @@ export interface PutSelectionTextActionParams {
 }
 
 /**
+ * Parameters for list windows action.
+ */
+export interface ListWindowsActionParams {
+  action: ComputerAction.LIST_WINDOWS;
+  returnScreenshot?: boolean;
+}
+
+/**
  * Union type for all computer action parameters
  */
 export type ComputerActionParams =
@@ -142,19 +164,48 @@ export type ComputerActionParams =
   | PressKeysActionParams
   | MoveMouseActionParams
   | ScreenshotActionParams
+  | CursorPositionActionParams
   | ScrollActionParams
+  | ScrollAtCursorActionParams
   | TypeTextActionParams
   | HoldKeyActionParams
   | MouseDownActionParams
   | MouseUpActionParams
   | GetClipboardTextActionParams
-  | PutSelectionTextActionParams;
+  | PutSelectionTextActionParams
+  | ListWindowsActionParams;
 
 export interface ComputerActionResponseDataClipboardText {
   clipboardText?: string;
 }
 
-export type ComputerActionResponseData = ComputerActionResponseDataClipboardText;
+/**
+ * A single visible top-level X11/native window entry.
+ */
+export interface ComputerActionWindow {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
+/**
+ * Response data for the list windows action.
+ */
+export interface ComputerActionResponseDataListWindows {
+  activeWindowId: string;
+  windows: ComputerActionWindow[];
+}
+
+/** Desktop cursor coordinates in physical screen pixels. */
+export interface ComputerActionResponseDataCursorPosition {
+  x: number;
+  y: number;
+}
+
+export type ComputerActionResponseData =
+  | ComputerActionResponseDataCursorPosition
+  | ComputerActionResponseDataClipboardText
+  | ComputerActionResponseDataListWindows;
 
 /**
  * Response from computer action API

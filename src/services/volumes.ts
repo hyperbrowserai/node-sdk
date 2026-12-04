@@ -1,6 +1,19 @@
-import { HyperbrowserError } from "../client";
-import { CreateVolumeParams, Volume, VolumeListResponse } from "../types/volume";
+import { HyperbrowserError } from "../error";
+import {
+  CreateVolumeParams,
+  Volume,
+  VolumeDeleteResult,
+  VolumeListParams,
+  VolumeListResponse,
+} from "../types/volume";
+import { optionalInteger } from "./normalize";
 import { BaseService } from "./base";
+
+const normalizeVolume = (volume: Volume): Volume => ({
+  ...volume,
+  size: optionalInteger(volume.size),
+  transferAmount: optionalInteger(volume.transferAmount),
+});
 
 export class VolumesService extends BaseService {
   /**
@@ -8,10 +21,12 @@ export class VolumesService extends BaseService {
    */
   async create(params: CreateVolumeParams): Promise<Volume> {
     try {
-      return await this.request<Volume>("/volume", {
-        method: "POST",
-        body: JSON.stringify(params),
-      });
+      return normalizeVolume(
+        await this.request<Volume>("/volume", {
+          method: "POST",
+          body: JSON.stringify(params),
+        })
+      );
     } catch (error) {
       if (error instanceof HyperbrowserError) {
         throw error;
@@ -23,9 +38,20 @@ export class VolumesService extends BaseService {
   /**
    * List sandbox volumes for the current team.
    */
-  async list(): Promise<VolumeListResponse> {
+  async list(params: VolumeListParams = {}): Promise<VolumeListResponse> {
     try {
-      return await this.request<VolumeListResponse>("/volume");
+      const response = await this.request<VolumeListResponse>("/volume", undefined, {
+        search: params.search,
+        page: params.page,
+        limit: params.limit,
+      });
+      return {
+        ...response,
+        volumes: response.volumes.map(normalizeVolume),
+        totalCount: optionalInteger(response.totalCount),
+        page: optionalInteger(response.page),
+        perPage: optionalInteger(response.perPage),
+      };
     } catch (error) {
       if (error instanceof HyperbrowserError) {
         throw error;
@@ -39,12 +65,30 @@ export class VolumesService extends BaseService {
    */
   async get(id: string): Promise<Volume> {
     try {
-      return await this.request<Volume>(`/volume/${id}`);
+      return normalizeVolume(await this.request<Volume>(`/volume/${id}`));
     } catch (error) {
       if (error instanceof HyperbrowserError) {
         throw error;
       }
       throw new HyperbrowserError(`Failed to get volume ${id}`, undefined);
+    }
+  }
+
+  /**
+   * Delete a sandbox volume by id or name.
+   * Name lookup is case-insensitive. Multiple volumes that share a name
+   * return 409 and require an id. Active mounts also return 409.
+   */
+  async delete(key: string): Promise<VolumeDeleteResult> {
+    try {
+      return await this.request<VolumeDeleteResult>(`/volume/${encodeURIComponent(key)}`, {
+        method: "DELETE",
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to delete volume ${key}`, undefined);
     }
   }
 }

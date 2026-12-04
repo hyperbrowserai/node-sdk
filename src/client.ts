@@ -13,46 +13,18 @@ import { HyperAgentService } from "./services/agents/hyper-agent";
 import { TeamService } from "./services/team";
 import { ComputerActionService } from "./services/computer-action";
 import { GeminiComputerUseService } from "./services/agents/gemini-computer-use";
+import { GrokComputerUseService } from "./services/agents/grok-computer-use";
+import { MetaComputerUseService } from "./services/agents/meta-computer-use";
+import { JevComputerUseService } from "./services/agents/jev-computer-use";
 import { WebService } from "./services/web";
 import { SandboxesService } from "./services/sandboxes";
 import { VolumesService } from "./services/volumes";
+import { SecretsService } from "./services/secrets";
+import { VaultsService } from "./services/vaults";
 
-export type HyperbrowserService = "control" | "runtime";
-
-export interface HyperbrowserErrorOptions {
-  statusCode?: number;
-  code?: string;
-  requestId?: string;
-  retryable?: boolean;
-  service?: HyperbrowserService;
-  details?: unknown;
-  cause?: unknown;
-}
-
-export class HyperbrowserError extends Error {
-  public readonly statusCode?: number;
-  public readonly code?: string;
-  public readonly requestId?: string;
-  public readonly retryable: boolean;
-  public readonly service?: HyperbrowserService;
-  public readonly details?: unknown;
-  public readonly cause?: unknown;
-
-  constructor(message: string, options: number | HyperbrowserErrorOptions = {}) {
-    super(`[Hyperbrowser]: ${message}`);
-    this.name = "HyperbrowserError";
-
-    const normalized = typeof options === "number" ? { statusCode: options } : options;
-
-    this.statusCode = normalized.statusCode;
-    this.code = normalized.code;
-    this.requestId = normalized.requestId;
-    this.retryable = normalized.retryable ?? false;
-    this.service = normalized.service;
-    this.details = normalized.details;
-    this.cause = normalized.cause;
-  }
-}
+import { HyperbrowserError } from "./error";
+export { HyperbrowserError } from "./error";
+export type { HyperbrowserErrorOptions, HyperbrowserService } from "./error";
 
 export class HyperbrowserClient {
   public readonly sessions: SessionsService;
@@ -68,11 +40,16 @@ export class HyperbrowserClient {
     cua: CuaService;
     hyperAgent: HyperAgentService;
     geminiComputerUse: GeminiComputerUseService;
+    grokComputerUse: GrokComputerUseService;
+    metaComputerUse: MetaComputerUseService;
+    jevComputerUse: JevComputerUseService;
   };
   public readonly team: TeamService;
   public readonly computerAction: ComputerActionService;
   public readonly sandboxes: SandboxesService;
   public readonly volumes: VolumesService;
+  public readonly secrets: SecretsService;
+  public readonly vaults: VaultsService;
 
   constructor(config: HyperbrowserConfig = {}) {
     let authManager: ReturnType<typeof resolveControlPlaneConfig>["authManager"];
@@ -108,6 +85,8 @@ export class HyperbrowserClient {
     this.computerAction = new ComputerActionService(authManager, baseUrl, timeout);
     this.sandboxes = new SandboxesService(authManager, baseUrl, timeout, runtimeProxyOverride);
     this.volumes = new VolumesService(authManager, baseUrl, timeout);
+    this.secrets = new SecretsService(authManager, baseUrl, timeout);
+    this.vaults = new VaultsService(authManager, baseUrl, timeout);
 
     this.agents = {
       browserUse: new BrowserUseService(authManager, baseUrl, timeout),
@@ -115,6 +94,9 @@ export class HyperbrowserClient {
       cua: new CuaService(authManager, baseUrl, timeout),
       hyperAgent: new HyperAgentService(authManager, baseUrl, timeout),
       geminiComputerUse: new GeminiComputerUseService(authManager, baseUrl, timeout),
+      grokComputerUse: new GrokComputerUseService(authManager, baseUrl, timeout),
+      metaComputerUse: new MetaComputerUseService(authManager, baseUrl, timeout),
+      jevComputerUse: new JevComputerUseService(authManager, baseUrl, timeout),
     };
   }
 }

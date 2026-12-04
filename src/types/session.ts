@@ -10,8 +10,10 @@ import {
   SessionRegion,
   State,
 } from "./constants";
+import { SessionCredential, SessionCredentialSource, SessionVault } from "./credential";
 
-export type SessionStatus = "active" | "closed" | "error";
+export type SessionStatus = "active" | "closed" | "close-error" | "error";
+export type BrowserMemorySize = "small" | "medium" | "large";
 
 export interface BasicResponse {
   success: boolean;
@@ -20,9 +22,21 @@ export interface BasicResponse {
 export interface SessionProfile {
   id: string;
   persistChanges?: boolean;
+  persistNetworkCache?: boolean;
+}
+
+/** How a session signs its requests with Web Bot Auth. */
+export interface SessionWebBotAuth {
+  /** The identity the session signs as, e.g. "https://www.hyperbrowser.ai". */
+  signatureAgent: string;
+  /** Present when signing is limited to these hostnames and their subdomains. */
+  onlyDomains?: string[];
 }
 
 export interface SessionLaunchState {
+  enableWebMcp?: boolean;
+  /** Present only for a session that signs its requests with Web Bot Auth. */
+  webBotAuth?: SessionWebBotAuth;
   useUltraStealth?: boolean;
   useStealth?: boolean;
   useProxy?: boolean;
@@ -34,7 +48,11 @@ export interface SessionLaunchState {
   enableWebRecording?: boolean;
   enableVideoWebRecording?: boolean;
   enableLogCapture?: boolean;
+  allowInternetAccess?: boolean;
+  allowOut?: string[];
+  denyOut?: string[];
   acceptCookies?: boolean;
+  solverType?: CaptchaSolverType;
   profile?: SessionProfile;
   staticIpId?: string;
   saveDownloads?: boolean;
@@ -46,6 +64,9 @@ export interface SessionLaunchState {
   enableAlwaysOpenPdfExternally?: boolean;
   appendTimestampToDownloads?: boolean;
   disablePostQuantumKeyAgreement?: boolean;
+  disableSoftwareWebGL?: boolean;
+  /** @deprecated Discontinued: WebGL fingerprinting was removed from the browser, and the server ignores this option. Kept so existing code still type-checks. */
+  enableWebglFingerprinting?: boolean;
 }
 
 export interface SessionCreditBreakdown {
@@ -66,6 +87,8 @@ export interface Session {
   launchState?: SessionLaunchState | null;
   creditsUsed: number | null;
   creditBreakdown: SessionCreditBreakdown;
+  duration?: number;
+  proxyDataConsumed?: string;
 }
 
 export interface SessionDetail extends Session {
@@ -73,7 +96,12 @@ export interface SessionDetail extends Session {
   computerActionEndpoint?: string;
   webdriverEndpoint?: string;
   liveUrl?: string;
+  liveDomain?: string;
   token: string;
+  /** The secrets attached at creation, when any were requested. */
+  credentials?: SessionCredential[];
+  /** The vaults attached at creation, by reference, when credentials were requested. */
+  vaults?: SessionVault[];
 }
 
 export interface SessionGetParams {
@@ -109,7 +137,95 @@ export interface ImageCaptchaParam {
   inputSelector: string;
 }
 
+export type CaptchaSolverType = "visual" | (string & {});
+
+export type CaptchaEvaluationType =
+  | "turnstile"
+  | "cloudflare-challenge"
+  | "aliexpress"
+  | "recaptcha"
+  | "recaptcha-visual"
+  | "amazon";
+
+export type CaptchaEvaluationTarget = CaptchaEvaluationType;
+
+export interface CaptchaEvaluationParams {
+  captcha?: CaptchaEvaluationTarget;
+  captchaType?: CaptchaEvaluationTarget;
+  text?: CaptchaEvaluationTarget;
+  iterations?: number;
+  maxIterations?: number;
+  solverType?: CaptchaSolverType;
+  imageCaptchaParams?: Array<ImageCaptchaParam>;
+  useGeminiCaptchaSolver?: boolean;
+  useUltraStealth?: boolean;
+}
+
+export interface CaptchaEvaluationPageResult {
+  url: string;
+  targetId: string | null;
+  iterationsRun: number;
+  solved: boolean;
+  solvedCaptchas: CaptchaEvaluationType[];
+  checkedCaptchas: CaptchaEvaluationType[];
+  captchaSolvedCounts: Record<string, number>;
+  lastSolveTime: Record<string, number>;
+}
+
+export interface CaptchaEvaluationResponse {
+  success: true;
+  captcha: CaptchaEvaluationType | null;
+  iterationsRequested: number;
+  iterationsRun: number;
+  solved: boolean;
+  solvedCaptchas: CaptchaEvaluationType[];
+  pages: CaptchaEvaluationPageResult[];
+}
+
+export interface StartSessionFromSnapshotParams {
+  snapshotId: string;
+}
+
+export interface WebBotAuthParams {
+  /**
+   * Sign only requests to these hostnames (e.g. "example.com") and their
+   * subdomains. No scheme, port or path; at most 50.
+   */
+  onlyDomains?: string[];
+}
+
+export interface ProxyRoute {
+  /**
+   * The hosts this route applies to: a hostname, "*.example.com" (subdomains,
+   * not example.com itself) or "*" (every host), or a list of them.
+   */
+  match: string | string[];
+  /**
+   * "direct" sends the traffic straight out of the browser's machine;
+   * "default" sends it through the session's proxy.
+   */
+  proxy: "direct" | "default";
+}
+
 export interface CreateSessionParams {
+  /** Enable page-provided WebMCP tools. Defaults to false on the server. */
+  enableWebMcp?: boolean;
+  /**
+   * Sign the session's requests with Web Bot Auth so websites can verify they
+   * come from Hyperbrowser. Pass `{ onlyDomains }` to sign only for those
+   * hosts. Requires Web Bot Auth to be enabled for your team; works for
+   * sessions and agent tasks, and cannot be combined with `useUltraStealth`
+   * or `startFromSnapshot`.
+   */
+  webBotAuth?: boolean | WebBotAuthParams;
+  /**
+   * Choose, per host, whether the session's traffic goes through its proxy or
+   * straight out. The first route that matches a host decides; hosts that no
+   * route matches use the proxy. Requires `useProxy` and proxy routes to be
+   * enabled for your team, only applies when creating a session, and cannot
+   * be combined with `allowInternetAccess: false`, `allowOut` or `denyOut`.
+   */
+  proxyRoutes?: ProxyRoute[];
   useUltraStealth?: boolean;
   useStealth?: boolean;
   useProxy?: boolean;
@@ -125,21 +241,27 @@ export interface CreateSessionParams {
   locales?: ISO639_1[];
   screen?: ScreenConfig;
   solveCaptchas?: boolean;
+  solverType?: CaptchaSolverType;
   adblock?: boolean;
   trackers?: boolean;
   annoyances?: boolean;
   enableWebRecording?: boolean;
   enableVideoWebRecording?: boolean;
   enableLogCapture?: boolean;
+  allowInternetAccess?: boolean;
+  allowOut?: string[];
+  denyOut?: string[];
   profile?: CreateSessionProfile;
   extensionIds?: Array<string>;
   staticIpId?: string;
   acceptCookies?: boolean;
   urlBlocklist?: string[];
   browserArgs?: string[];
+  disabledExternalProtocols?: string[];
   saveDownloads?: boolean;
   imageCaptchaParams?: Array<ImageCaptchaParam>;
   timeoutMinutes?: number;
+  /** @deprecated Discontinued: WebGL fingerprinting was removed from the browser, and the server ignores this option. Kept so existing code still type-checks. */
   enableWebglFingerprinting?: boolean;
   enableWindowManager?: boolean;
   enableWindowManagerTaskbar?: boolean;
@@ -153,6 +275,32 @@ export interface CreateSessionParams {
   liveViewTtlSeconds?: number;
   replaceNativeElements?: boolean;
   disablePostQuantumKeyAgreement?: boolean;
+  disableSoftwareWebGL?: boolean;
+  browserMemorySize?: BrowserMemorySize;
+  startFromSnapshot?: StartSessionFromSnapshotParams;
+  /**
+   * Secrets that `sessions.credentials.fill` may type into pages, at most 20:
+   * a secret's name (or `{ secret: name }`), `{ vault: name }` for a vault
+   * by reference, whose entries each fill reads as they are then, or
+   * `{ onePassword: name }` for an `op_token` secret whose 1Password fields
+   * fills may read.
+   * Secrets need allowed origins to be filled, and customer-protected ones
+   * can't be filled. They can only be attached at creation; the session runs
+   * on Firecracker with Chrome's password manager off.
+   */
+  credentials?: SessionCredentialSource[];
+}
+
+export interface CreateSessionSnapshotResponse {
+  snapshotName: string;
+  snapshotId: string;
+  namespace: string;
+  status: string;
+  uploaded: boolean;
+  ready: boolean;
+  imageName: string;
+  imageId: string;
+  imageNamespace: string;
 }
 
 export interface SessionRecording {
@@ -238,4 +386,19 @@ export interface UpdateSessionProxyParams {
   enabled: boolean;
   staticIpId?: string;
   location?: UpdateSessionProxyLocationParams;
+}
+
+export interface UpdateSessionScreenParams {
+  width: number;
+  height: number;
+}
+
+export interface UpdateSessionSolveCaptchasParams {
+  solverType?: CaptchaSolverType;
+}
+
+export interface UpdateSessionSolveCaptchasResponse extends BasicResponse {
+  solveCaptchas?: boolean;
+  sessionId?: string;
+  telemetryReady?: boolean;
 }

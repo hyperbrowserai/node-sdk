@@ -1,6 +1,6 @@
 {
   "name": "@hyperbrowser/sdk",
-  "version": "0.90.0",
+  "version": "1.6.0",
   "description": "Node SDK for Hyperbrowser API",
   "author": "",
   "repository": {
@@ -17,12 +17,15 @@
   "license": "MIT",
   "scripts": {
     "build": "tsc",
-    "lint": "eslint src/**/*.ts",
+    "lint": "eslint 'src/**/*.ts'",
     "prepare": "yarn build",
     "test": "vitest run",
-    "test:e2e": "vitest run tests/sandbox/e2e",
+    "test:unit": "vitest run --project unit",
+    "test:e2e": "vitest run --project e2e",
+    "test:integration": "vitest run --project integration",
     "test:watch": "vitest",
-    "format": "prettier --write 'src/**/*.ts'"
+    "format": "prettier --write 'src/**/*.ts'",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json"
   },
   "files": [
     "dist",
@@ -40,6 +43,9 @@
     "ai"
   ],
   "dependencies": {
+    "@types/node": "^22.9.1",
+    "@types/node-fetch": "^2.6.4",
+    "@types/ws": "^8.18.1",
     "form-data": "^4.0.1",
     "node-fetch": "2.7.0",
     "ws": "^8.19.0",
@@ -47,9 +53,6 @@
     "zod-to-json-schema": "^3.25.0"
   },
   "devDependencies": {
-    "@types/node": "^22.9.1",
-    "@types/node-fetch": "^2.6.4",
-    "@types/ws": "^8.18.1",
     "@typescript-eslint/eslint-plugin": "^8.15.0",
     "@typescript-eslint/parser": "^8.15.0",
     "dotenv": "^17.3.1",
@@ -72,6 +75,14 @@
     "./tools": {
       "types": "./dist/tools/index.d.ts",
       "default": "./dist/tools/index.js"
+    },
+    "./image-builds": {
+      "types": "./dist/image-builds.d.ts",
+      "default": "./dist/image-builds.js"
+    },
+    "./sandbox": {
+      "types": "./dist/sandbox/index.d.ts",
+      "default": "./dist/sandbox/index.js"
     }
   },
   "typesVersions": {
@@ -81,7 +92,16 @@
       ],
       "tools": [
         "./dist/tools/index.d.ts"
+      ],
+      "image-builds": [
+        "./dist/image-builds.d.ts"
+      ],
+      "sandbox": [
+        "./dist/sandbox/index.d.ts"
       ]
     }
+  },
+  "engines": {
+    "node": ">=20.20.2"
   }
 }

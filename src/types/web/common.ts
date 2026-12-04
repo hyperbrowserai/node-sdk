@@ -1,5 +1,6 @@
-import { Country, State } from "../constants";
+import { Country, OperatingSystem, State } from "../constants";
 import { ScreenConfig } from "../session";
+import { BrandingProfile } from "./branding";
 
 export type FetchStealthMode = "none" | "auto" | "ultra";
 export type FetchSanitizeMode = "none" | "basic" | "advanced";
@@ -31,11 +32,22 @@ export interface PageData {
   status: PageStatus;
   error?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * HTTP status of the page the content came from. Absent when the browser
+   * received no response.
+   */
+  statusCode?: number;
+  /**
+   * URL the page ended on after redirects. For a document such as a PDF, the
+   * URL of the downloaded file.
+   */
+  finalUrl?: string;
   markdown?: string;
   html?: string;
   links?: string[];
   screenshot?: string;
   json?: Record<string, any>;
+  branding?: BrandingProfile;
 }
 
 export interface FetchOutputMarkdown {
@@ -63,16 +75,22 @@ export interface FetchOutputJson extends FetchOutputJsonOptions {
   type: "json";
 }
 
+export interface FetchOutputBranding {
+  type: "branding";
+}
+
 export type FetchOutputFormat =
   | FetchOutputMarkdown
   | FetchOutputHtml
   | FetchOutputLinks
   | FetchOutputScreenshot
   | FetchOutputJson
+  | FetchOutputBranding
   | "markdown"
   | "html"
   | "links"
-  | "screenshot";
+  | "screenshot"
+  | "branding";
 
 export interface FetchOutputOptions {
   formats?: FetchOutputFormat[];
@@ -86,6 +104,8 @@ export interface FetchBrowserOptions {
   screen?: ScreenConfig;
   profileId?: string;
   solveCaptchas?: boolean;
+  operatingSystem?: OperatingSystem;
+  disableSoftwareWebGL?: boolean;
   location?: FetchBrowserLocationOptions;
 }
 
