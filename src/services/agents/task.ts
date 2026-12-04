@@ -2,6 +2,8 @@ import { HyperbrowserError } from "../../client";
 import { BasicResponse } from "../../types";
 import { POLLING_ATTEMPTS } from "../../types/constants";
 import {
+  AgentTaskListParams,
+  AgentTaskListResponse,
   StartTaskParams,
   StartTaskResponse,
   TaskResponse,
@@ -55,6 +57,21 @@ export class TaskService extends BaseService {
         throw error;
       }
       throw new HyperbrowserError(`Failed to stop task job ${id}`, undefined);
+    }
+  }
+
+  async list(params: AgentTaskListParams = {}): Promise<AgentTaskListResponse> {
+    try {
+      return await this.request<AgentTaskListResponse>("/task", undefined, {
+        task: params.task,
+        page: params.page,
+        limit: params.limit,
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError("Failed to list task jobs", undefined);
     }
   }
 

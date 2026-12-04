@@ -1,13 +1,18 @@
-import { CuaLlm, CuaTaskStatus } from "../constants";
+import { CuaLlm, CuaReasoningEffort, CuaTaskStatus } from "../constants";
 import { CreateSessionParams } from "../session";
 
 export interface CuaApiKeys {
   openai?: string;
 }
 
+export interface CuaBaseUrls {
+  openai?: string;
+}
+
 export interface StartCuaTaskParams {
   task: string;
   llm?: CuaLlm;
+  reasoningEffort?: CuaReasoningEffort;
   sessionId?: string;
   maxFailures?: number;
   maxSteps?: number;
@@ -15,6 +20,7 @@ export interface StartCuaTaskParams {
   sessionOptions?: CreateSessionParams;
   useCustomApiKeys?: boolean;
   apiKeys?: CuaApiKeys;
+  baseUrls?: CuaBaseUrls;
   useComputerAction?: boolean;
 }
 

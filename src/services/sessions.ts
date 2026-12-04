@@ -1,10 +1,13 @@
-import { promises as fs, Stats, createReadStream, ReadStream } from "fs";
+import { promises as fs, constants as fsConstants, Stats, createReadStream, ReadStream } from "fs";
 import * as path from "path";
 import FormData from "form-data";
 import { RequestInit } from "node-fetch";
 import {
   BasicResponse,
+  CaptchaEvaluationParams,
+  CaptchaEvaluationResponse,
   CreateSessionParams,
+  CreateSessionSnapshotResponse,
   GetActiveSessionsCountResponse,
   GetSessionDownloadsUrlResponse,
   GetSessionRecordingUrlResponse,
@@ -20,6 +23,8 @@ import {
   UpdateSessionProfileParams,
   UpdateSessionProxyParams,
   UpdateSessionScreenParams,
+  UpdateSessionSolveCaptchasParams,
+  UpdateSessionSolveCaptchasResponse,
   SessionGetParams,
   SessionLogsTokenResponse,
   SessionInfoResponse,
@@ -31,7 +36,11 @@ import {
   SessionNetworkResponse,
 } from "../types/session";
 import { BaseService } from "./base";
+import { WebMCPService } from "./webmcp";
+import { CredentialsService } from "./credentials";
 import { HyperbrowserError } from "../client";
+
+const CAPTCHA_EVALUATION_REQUEST_TIMEOUT_MS = 185_000;
 
 /**
  * Service for managing session event logs
@@ -66,10 +75,14 @@ class SessionEventLogsService extends BaseService {
 
 export class SessionsService extends BaseService {
   public readonly eventLogs: SessionEventLogsService;
+  public readonly webmcp: WebMCPService;
+  public readonly credentials: CredentialsService;
 
   constructor(apiKey: string, baseUrl: string, timeout: number) {
     super(apiKey, baseUrl, timeout);
     this.eventLogs = new SessionEventLogsService(apiKey, baseUrl, timeout);
+    this.webmcp = new WebMCPService(apiKey, baseUrl, timeout);
+    this.credentials = new CredentialsService(apiKey, baseUrl, timeout);
   }
 
   /**
@@ -121,6 +134,47 @@ export class SessionsService extends BaseService {
         throw error;
       }
       throw new HyperbrowserError(`Failed to stop session ${id}`, undefined);
+    }
+  }
+
+  /**
+   * Create a restorable snapshot from a running browser session.
+   * @param id The ID of the session to snapshot
+   */
+  async createSnapshot(id: string): Promise<CreateSessionSnapshotResponse> {
+    try {
+      return await this.request<CreateSessionSnapshotResponse>(`/session/${id}/snapshot`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to create snapshot for session ${id}`, undefined);
+    }
+  }
+
+  /**
+   * Manually evaluate captchas in a running session.
+   * @param id The ID of the session to evaluate
+   * @param params Optional captcha evaluation parameters
+   */
+  async evaluateCaptcha(
+    id: string,
+    params: CaptchaEvaluationParams = {}
+  ): Promise<CaptchaEvaluationResponse> {
+    try {
+      return await this.request<CaptchaEvaluationResponse>(`/session/${id}/captcha/evaluate`, {
+        method: "POST",
+        timeout: Math.max(this.timeout, CAPTCHA_EVALUATION_REQUEST_TIMEOUT_MS),
+        body: JSON.stringify(params),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to evaluate captcha for session ${id}`, undefined);
     }
   }
 
@@ -215,6 +269,54 @@ export class SessionsService extends BaseService {
   async uploadFile(id: string, fileOptions: UploadFileOptions): Promise<UploadFileResponse> {
     const { fileInput, fileName } = fileOptions;
 
+    // Our own file stream, destroyed when the upload settles. A stream the
+    // caller passes in stays theirs and is never destroyed here.
+    let ownedStream: ReadStream | undefined;
+    let sourceStream: NodeJS.ReadableStream | undefined;
+    let streamError: HyperbrowserError | undefined;
+    let rejectStreamError: ((error: HyperbrowserError) => void) | undefined;
+    const streamFailure = new Promise<never>((_, reject) => {
+      rejectStreamError = reject;
+    });
+    streamFailure.catch(() => {});
+    // Aborts the in-flight request when the body fails, so the socket is not
+    // held open until the request timeout.
+    const controller = new AbortController();
+    let readLabel = "";
+
+    // form-data re-emits a source stream's "error" on the FormData, and
+    // node-fetch pipes the body without an error listener, so an unlistened
+    // FormData error is thrown as an uncaught exception. Every FormData body
+    // therefore gets a listener, whatever the input type.
+    const onStreamError = (error: Error) => {
+      if (!streamError) {
+        streamError = new HyperbrowserError(
+          `Failed to read file ${readLabel}: ${error.message}`,
+          undefined
+        );
+      }
+      controller.abort();
+      rejectStreamError?.(streamError);
+    };
+    const buildBody = (
+      file: NodeJS.ReadableStream | Buffer,
+      filename: string
+    ): RequestInit => {
+      const formData = new FormData();
+      formData.on("error", onStreamError);
+      if (!Buffer.isBuffer(file)) {
+        sourceStream = file;
+        file.on("error", onStreamError);
+      }
+      formData.append("file", file, { filename });
+      return {
+        method: "POST",
+        body: formData,
+        headers: formData.getHeaders(),
+        signal: controller.signal,
+      };
+    };
+
     try {
       let fetchOptions: RequestInit;
 
@@ -222,6 +324,7 @@ export class SessionsService extends BaseService {
         let stats: Stats;
         try {
           stats = await fs.stat(fileInput);
+          await fs.access(fileInput, fsConstants.R_OK);
         } catch (error: any) {
           if (error.code === "ENOENT") {
             throw new HyperbrowserError(`File not found: ${fileInput}`, undefined);
@@ -242,58 +345,24 @@ export class SessionsService extends BaseService {
           throw new HyperbrowserError(`Path is not a file: ${fileInput}`, undefined);
         }
 
-        const formData = new FormData();
-        const fileStream = createReadStream(fileInput);
-        const fileBaseName = fileName || path.basename(fileInput);
-
-        fileStream.on("error", (error) => {
-          throw new HyperbrowserError(
-            `Failed to read file ${fileInput}: ${error.message}`,
-            undefined
-          );
-        });
-
-        formData.append("file", fileStream, {
-          filename: fileBaseName,
-        });
-
-        fetchOptions = {
-          method: "POST",
-          body: formData,
-          headers: formData.getHeaders(),
-        };
+        readLabel = `at ${fileInput}`;
+        ownedStream = createReadStream(fileInput);
+        fetchOptions = buildBody(ownedStream, fileName || path.basename(fileInput));
       } else if (this.isReadableStream(fileInput)) {
-        const formData = new FormData();
-
         let tmpFileName = fileName || `file-${Date.now()}`;
         if (fileInput.path && typeof fileInput.path === "string" && !fileName) {
           tmpFileName = path.basename(fileInput.path);
         }
 
-        formData.append("file", fileInput, {
-          filename: tmpFileName,
-        });
-
-        fetchOptions = {
-          method: "POST",
-          body: formData,
-          headers: formData.getHeaders(),
-        };
+        readLabel = `stream ${tmpFileName}`;
+        fetchOptions = buildBody(fileInput, tmpFileName);
       } else if (Buffer.isBuffer(fileInput)) {
         if (!fileName) {
           throw new HyperbrowserError("fileName is required when uploading Buffer data", undefined);
         }
 
-        const formData = new FormData();
-        formData.append("file", fileInput, {
-          filename: fileName,
-        });
-
-        fetchOptions = {
-          method: "POST",
-          body: formData,
-          headers: formData.getHeaders(),
-        };
+        readLabel = `buffer ${fileName}`;
+        fetchOptions = buildBody(fileInput, fileName);
       } else {
         throw new HyperbrowserError(
           "Unsupported file input type. Please provide a file path string, ReadStream, or Buffer.",
@@ -301,13 +370,26 @@ export class SessionsService extends BaseService {
         );
       }
 
-      return await this.request<UploadFileResponse>(`/session/${id}/uploads`, fetchOptions);
+      const requestPromise = this.request<UploadFileResponse>(
+        `/session/${id}/uploads`,
+        fetchOptions
+      );
+      requestPromise.catch(() => {});
+      return await Promise.race([requestPromise, streamFailure]);
     } catch (error) {
+      if (streamError) {
+        throw streamError;
+      }
       if (error instanceof HyperbrowserError) {
         throw error;
       }
 
       throw new HyperbrowserError(`Failed to upload file for session ${id}: ${error}`, undefined);
+    } finally {
+      if (sourceStream && sourceStream !== ownedStream) {
+        sourceStream.removeListener("error", onStreamError);
+      }
+      ownedStream?.destroy();
     }
   }
 
@@ -337,7 +419,6 @@ export class SessionsService extends BaseService {
       throw new HyperbrowserError("Failed to get active sessions count", undefined);
     }
   }
-
 
   async stopAll(): Promise<BasicResponse> {
     try {
@@ -417,6 +498,7 @@ export class SessionsService extends BaseService {
     try {
       return await this.request<SessionNetworkResponse>(`/session/${id}/network`, undefined, {
         ...params,
+        statusCodes: params.statusCodes?.map((code) => code.toString()),
       });
     } catch (error) {
       if (error instanceof HyperbrowserError) {
@@ -505,6 +587,57 @@ export class SessionsService extends BaseService {
         throw error;
       }
       throw new HyperbrowserError(`Failed to update screen for session ${id}`, undefined);
+    }
+  }
+
+  /**
+   * Start automatic captcha solving for a running session.
+   * @param id The ID of the session to update
+   * @param params Optional captcha solver parameters
+   */
+  async startCaptchaSolving(
+    id: string,
+    params: UpdateSessionSolveCaptchasParams = {}
+  ): Promise<UpdateSessionSolveCaptchasResponse> {
+    try {
+      return await this.request<UpdateSessionSolveCaptchasResponse>(`/session/${id}/update`, {
+        method: "PUT",
+        body: JSON.stringify({
+          type: "solveCaptchas",
+          params: {
+            enabled: true,
+            ...params,
+          },
+        }),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to start captcha solving for session ${id}`, undefined);
+    }
+  }
+
+  /**
+   * Stop automatic captcha solving for a running session.
+   * @param id The ID of the session to update
+   */
+  async stopCaptchaSolving(id: string): Promise<UpdateSessionSolveCaptchasResponse> {
+    try {
+      return await this.request<UpdateSessionSolveCaptchasResponse>(`/session/${id}/update`, {
+        method: "PUT",
+        body: JSON.stringify({
+          type: "solveCaptchas",
+          params: {
+            enabled: false,
+          },
+        }),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to stop captcha solving for session ${id}`, undefined);
     }
   }
 

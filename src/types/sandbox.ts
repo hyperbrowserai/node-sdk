@@ -2,8 +2,25 @@ import type { Blob } from "buffer";
 import type { ReadableStream } from "node:stream/web";
 import { SessionRegion } from "./constants";
 import { SessionLaunchState, SessionStatus } from "./session";
+import type { VaultReference } from "./vault";
 
 export type SandboxStatus = SessionStatus;
+
+export interface SandboxNetworkPolicy {
+  allowInternetAccess?: boolean | null;
+  allowOut: string[];
+  denyOut: string[];
+}
+
+export interface SandboxNetworkPolicyPatch {
+  allowInternetAccess?: boolean;
+  allowOut?: string[];
+  denyOut?: string[];
+}
+
+export interface SandboxNetworkUpdateResult {
+  network: SandboxNetworkPolicy;
+}
 
 export interface SandboxRuntimeTarget {
   transport: "regional_proxy";
@@ -12,6 +29,18 @@ export interface SandboxRuntimeTarget {
 }
 
 export interface Sandbox {
+  runtimeClass?: "firecracker" | "gvisor-cpu";
+  capabilities?: {
+    commands: boolean;
+    files: boolean;
+    pty: boolean;
+    gpu: boolean;
+    snapshots: boolean;
+    volumes: boolean;
+    exposedPorts: boolean;
+    internetAccess: boolean;
+    writableStorage: "memory";
+  };
   id: string;
   teamId: string;
   status: SandboxStatus;
@@ -20,29 +49,131 @@ export interface Sandbox {
   createdAt: string;
   updatedAt: string;
   closeReason?: string | null;
-  dataConsumed?: number;
-  proxyDataConsumed?: number;
-  usageType?: string;
+  dataConsumed?: number | null;
+  proxyDataConsumed?: number | null;
+  usageType?: string | null;
   jobId?: string | null;
   launchState?: SessionLaunchState | null;
   creditsUsed: number | null;
   region: SessionRegion;
   sessionUrl: string;
   duration: number;
-  proxyBytesUsed: number;
+  proxyBytesUsed?: number | null;
   cpu?: number | null;
   memoryMiB?: number | null;
   diskMiB?: number | null;
+  timeoutMinutes?: number | null;
+  network?: SandboxNetworkPolicy | null;
   runtime: SandboxRuntimeTarget;
   exposedPorts: SandboxExposeResult[];
+  /**
+   * Secrets were delivered into the sandbox, or it was restored from a
+   * snapshot that may hold them.
+   */
+  containsSecrets?: boolean;
 }
 
 export interface SandboxDetail extends Sandbox {
   token: string | null;
   tokenExpiresAt: string | null;
+  /** On create with `secrets`, `vault` or `onePassword`: what the startup command received. */
+  startupSecrets?: SandboxResolvedSecret[];
 }
 
 export type SandboxVolumeMountType = "rw" | "ro";
+
+/**
+ * A stored secret by name, optionally pinned to a version. A
+ * customer-protected secret also carries `unwrapped`, the envelope the
+ * customer unwrapped, and must pin the version it came from;
+ * `secrets.unwrap()` returns one ready to pass.
+ */
+export interface SandboxStoredSecretReference {
+  name: string;
+  version?: number | "latest";
+  /** Customer-protected secrets only: the version's unwrapped inner envelope. */
+  unwrapped?: string;
+}
+
+/**
+ * A stored secret to deliver as an environment variable: its name, or
+ * `{ name, version }` to pin a version. The latest version is used otherwise.
+ */
+export type SandboxSecretReference = string | SandboxStoredSecretReference;
+
+/** Environment variable name to secret, at most 32 per process or sandbox. */
+export type SandboxSecrets = Record<string, SandboxSecretReference>;
+
+/**
+ * A vault whose entries become environment variables: its name, or, when it
+ * has customer-protected entries, the `VaultReference` from
+ * `vaults.unwrap()` with their unwrapped envelopes.
+ */
+export type SandboxVaultSource = string | VaultReference;
+
+/**
+ * Fields of one 1Password vault to deliver as environment variables, read
+ * with a service account token kept as an `op_token` secret when the process
+ * starts. Nothing about it is stored.
+ */
+export interface SandboxOnePassword {
+  /** The `op_token` secret: its name (its latest version is used), or a reference. */
+  token: string | SandboxStoredSecretReference;
+  /** The 1Password vault's name or ID. */
+  vault: string;
+  /**
+   * Environment variable name to field, 1-32. A variable set here can't also
+   * be set by `vault`, `secrets` or `env`.
+   */
+  fields: Record<string, SandboxOnePasswordField>;
+}
+
+/**
+ * A field of an item in the 1Password vault. Names and IDs are 1-256
+ * characters without '/' or '?', and not "." or "..". The field may end
+ * with a query such as `?attribute=totp`.
+ */
+export interface SandboxOnePasswordField {
+  /** The item's name or ID. */
+  item: string;
+  /** The section's name or ID, when the field is in one. */
+  section?: string;
+  /** The field's name or ID, optionally with a query such as `?attribute=otp`. */
+  field: string;
+}
+
+/** Where a delivered variable came from: a vault, `onePassword` or the request's `secrets`. */
+export type SandboxSecretSource =
+  | { type: "vault"; name: string }
+  | { type: "secrets" }
+  | { type: "onePassword" };
+
+/** What a variable from a vault or `secrets` received: a stored secret's version. */
+export interface SandboxStoredSecretBinding {
+  env: string;
+  /** The stored secret's name. */
+  name: string;
+  secretId: string;
+  version: number;
+  /** `"totp"` when the variable holds a TOTP secret's code from process start. */
+  secretType?: string;
+  source: { type: "vault"; name: string } | { type: "secrets" };
+  /** Earlier sources that set the same variable and were overridden, oldest first. */
+  overrides?: SandboxSecretSource[];
+}
+
+/** What a variable from `onePassword` received: the `op://` reference that was read. */
+export interface SandboxOnePasswordBinding {
+  env: string;
+  /** The 1Password reference, such as `op://Engineering/Postgres/password`. */
+  reference: string;
+  /** The name of the `op_token` secret that signed in to 1Password. */
+  tokenSecret: string;
+  source: { type: "onePassword" };
+}
+
+/** What an environment variable received. Never a value. */
+export type SandboxResolvedSecret = SandboxStoredSecretBinding | SandboxOnePasswordBinding;
 
 export interface SandboxVolumeMount {
   id: string;
@@ -51,11 +182,15 @@ export interface SandboxVolumeMount {
 }
 
 interface SandboxCreateCommonParams {
+  runtimeClass?: "firecracker" | "gvisor-cpu";
   region?: SessionRegion;
   enableRecording?: boolean;
   exposedPorts?: SandboxExposeParams[];
   mounts?: Record<string, SandboxVolumeMount>;
   timeoutMinutes?: number;
+  allowInternetAccess?: boolean;
+  allowOut?: string[];
+  denyOut?: string[];
 }
 
 export type CreateSandboxParams =
@@ -67,6 +202,9 @@ export type CreateSandboxParams =
       cpu?: never;
       memoryMiB?: never;
       diskMiB?: never;
+      secrets?: never;
+      vault?: never;
+      onePassword?: never;
     })
   | (SandboxCreateCommonParams & {
       snapshotName?: never;
@@ -76,6 +214,20 @@ export type CreateSandboxParams =
       cpu?: number;
       memoryMiB?: number;
       diskMiB?: number;
+      /**
+       * Secrets for the image's startup command only; requires the API key's
+       * `secrets.use` scope and is not supported with `runtimeClass:
+       * "gvisor-cpu"`. The sandbox is marked as containing secrets.
+       */
+      secrets?: SandboxSecrets;
+      /**
+       * A vault whose entries become the startup command's environment
+       * variables; `secrets` is merged over it and wins on a clash. Same
+       * requirements as `secrets`.
+       */
+      vault?: SandboxVaultSource;
+      /** 1Password fields for the startup command. Same requirements as `secrets`. */
+      onePassword?: SandboxOnePassword;
     });
 
 export interface SandboxListParams {
@@ -94,29 +246,39 @@ export interface SandboxListResponse {
   perPage: number;
 }
 
+export type SandboxImageSource = "public" | "team";
+
+export interface SandboxImageInit {
+  env?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  workingDir?: string;
+}
+
 export interface SandboxImageSummary {
   id: string;
   imageName: string;
   namespace: string;
+  source?: SandboxImageSource;
+  imageInit?: SandboxImageInit | Record<string, unknown> | null;
   uploaded: boolean;
+  ready?: boolean | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export type SandboxImageSource = "public" | "team";
-
 export interface SandboxImageListParams {
-  page?: number;
-  limit?: number;
   source?: SandboxImageSource | SandboxImageSource[];
   search?: string;
+  page?: number;
+  limit?: number;
 }
 
 export interface SandboxImageListResponse {
   images: SandboxImageSummary[];
-  totalCount: number;
-  page: number;
-  perPage: number;
+  totalCount?: number;
+  page?: number;
+  perPage?: number;
 }
 
 export type SandboxSnapshotStatus = "creating" | "created" | "failed";
@@ -129,9 +291,14 @@ export interface SandboxSnapshotSummary {
   imageName: string;
   imageId: string;
   status: SandboxSnapshotStatus;
-  compatibilityTag: string;
+  vcpus?: number | null;
+  memMiB?: number | null;
+  diskSizeMiB?: number | null;
+  compatibilityTag?: string | null;
   metadata: Record<string, unknown>;
   uploaded: boolean;
+  /** The snapshot's memory may hold secrets. */
+  containsSecrets?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -146,11 +313,10 @@ export interface SandboxSnapshotListParams {
 
 export interface SandboxSnapshotListResponse {
   snapshots: SandboxSnapshotSummary[];
-  totalCount: number;
-  page: number;
-  perPage: number;
+  totalCount?: number;
+  page?: number;
+  perPage?: number;
 }
-
 
 export interface SandboxRuntimeBrowserAuthResponse {
   runtime: SandboxRuntimeTarget;
@@ -160,7 +326,18 @@ export interface SandboxRuntimeBrowserAuthResponse {
   bootstrapUrlExpiresAt: string | null;
 }
 
-export type FirecrackerImageBuildStatus =
+export interface SandboxSnapshotDeleteResult {
+  deleted: boolean;
+}
+
+export interface SandboxImageDeleteResult {
+  deleted: boolean;
+  id?: string;
+  imageName?: string;
+  uploaded?: boolean;
+}
+
+export type SandboxImageBuildStatus =
   | "awaiting_upload"
   | "upload_verified"
   | "dispatching"
@@ -170,35 +347,32 @@ export type FirecrackerImageBuildStatus =
   | "failed"
   | "canceled";
 
-export interface FirecrackerImageInit {
-  commands?: string[];
-  [key: string]: unknown;
+export type SandboxImageBuildInputFormat =
+  | "rootfs_export_tar_gz"
+  | "dockerfile_context_tar_gz"
+  | "dockerfile_context_manifest_v1"
+  | "docker_image_manifest_v1";
+
+export type SandboxImageBuildSourcePlatform = "linux/amd64";
+
+export interface SandboxImageBuildUpload {
+  sha256?: string | null;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  objectKey: string;
+  expiresInSeconds: number;
+  maxUploadBytes: number;
 }
 
-export interface CreateFirecrackerImageBuildParams {
-  imageName: string;
-  inputSha256: string;
-  inputSizeBytes: number;
-  inputFormat: string;
-  sourcePlatform: string;
-  imageConfigUser?: string;
-  imageInit?: FirecrackerImageInit;
-}
-
-export interface CompleteFirecrackerImageBuildParams {
-  inputSha256: string;
-  inputSizeBytes: number;
-  inputFormat: string;
-}
-
-export interface FirecrackerImageBuild {
+export interface SandboxImageBuild {
   id: string;
-  teamId: string;
-  userId: string | null;
-  namespace: string;
+  teamId?: string | null;
+  userId?: string | null;
+  namespace?: string | null;
   imageName: string;
-  imageId: string;
-  status: FirecrackerImageBuildStatus;
+  imageId?: string | null;
+  status: SandboxImageBuildStatus;
   inputBucket?: string | null;
   inputKey?: string | null;
   inputSha256?: string | null;
@@ -210,35 +384,180 @@ export interface FirecrackerImageBuild {
   errorMessage?: string | null;
   metadata?: Record<string, unknown> | null;
   completedAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 }
 
-export interface FirecrackerImageBuildUpload {
-  url: string;
-  method: "PUT";
-  headers: Record<string, string>;
-  objectKey: string;
-  expiresInSeconds: number;
-  maxUploadBytes: number;
+export interface SandboxBuildContextBundle {
+  sha256: string;
+  sizeBytes: number;
+  uncompressedSizeBytes: number;
+  entryCount: number;
 }
 
-export interface CreateFirecrackerImageBuildResponse {
-  build: FirecrackerImageBuild;
-  upload: FirecrackerImageBuildUpload;
+export type SandboxBuildContextMode = "sparse" | "full";
+
+export interface SandboxBuildContextManifest {
+  version: 1;
+  dockerfilePath: string;
+  contextMode: SandboxBuildContextMode;
+  fallbackReason?: string;
+  bundles: SandboxBuildContextBundle[];
 }
 
-export interface FirecrackerImageBuildResponse {
-  build: FirecrackerImageBuild;
+export interface SandboxDockerImageConfig {
+  sha256: string;
+  sizeBytes: number;
+  dataBase64: string;
 }
 
-export interface FirecrackerImageBuildListParams {
-  status?: FirecrackerImageBuildStatus;
+export interface SandboxDockerImageLayer {
+  sha256: string;
+  sizeBytes: number;
+}
+
+export interface SandboxDockerImageManifest {
+  version: 1;
+  imageDigest: string;
+  descriptor?: SandboxDockerImageConfig;
+  config: SandboxDockerImageConfig;
+  layers: SandboxDockerImageLayer[];
+}
+
+export interface CreateSandboxImageBuildParams {
+  imageName: string;
+  inputSha256: string;
+  inputSizeBytes: number;
+  /** Builder vCPUs (sent as `vcpus`). */
+  builderCpus?: number;
+  /** Builder memory in MiB (sent as `memMiB`). */
+  builderMemoryMiB?: number;
+  /** Builder scratch disk in MiB (sent as `scratchMiB`). */
+  builderScratchMiB?: number;
+  inputFormat?: SandboxImageBuildInputFormat;
+  sourcePlatform?: SandboxImageBuildSourcePlatform;
+  imageConfigUser?: string;
+  imageInit?: SandboxImageInit;
+  dockerfilePath?: string;
+  contextManifest?: SandboxBuildContextManifest;
+  dockerImageManifest?: SandboxDockerImageManifest;
+}
+
+export interface ReuseSandboxDockerImageParams {
+  imageName: string;
+  sourceImageDigest: string;
+  sourcePlatform?: SandboxImageBuildSourcePlatform;
+  imageConfigUser?: string;
+  imageInit?: SandboxImageInit;
+}
+
+export interface CompleteSandboxImageBuildParams {
+  inputSha256: string;
+  inputSizeBytes: number;
+  inputFormat?: SandboxImageBuildInputFormat;
+}
+
+export interface SandboxImageBuildCreateResult {
+  build: SandboxImageBuild;
+  upload?: SandboxImageBuildUpload | null;
+  uploads?: SandboxImageBuildUpload[];
+}
+
+export interface SandboxDockerImageReuseResult {
+  hit: boolean;
+  build?: SandboxImageBuild | null;
+}
+
+export type SandboxImageBuildResolutionOutcome = "reused" | "joined" | "created";
+
+/**
+ * The result of resolving content-derived image inputs.
+ *
+ * `imageId` is populated only for a ready image. With `wait: false`, `build`
+ * identifies the submitted or joined build, which the caller can poll later.
+ */
+export interface SandboxImageBuildResolution {
+  outcome: SandboxImageBuildResolutionOutcome;
+  imageName: string;
+  imageId?: string;
+  build?: SandboxImageBuild;
+}
+
+export interface SandboxImageBuildWaitOptions {
+  signal?: AbortSignal;
+  /** Seconds between status polls. Defaults to 3. */
+  pollInterval?: number;
+  /** Seconds to wait before giving up. `null` waits forever. Defaults to 35 minutes. */
+  timeout?: number | null;
+}
+
+interface SandboxImageBuildCommonOptions {
+  /** Cancel this caller's polling; accepted builds and uploads continue independently. */
+  signal?: AbortSignal;
+  imageName: string;
+  platform?: string;
+  imageInit?: SandboxImageInit;
+  imageConfigUser?: string;
+  builderCpus?: number;
+  builderMemoryMiB?: number;
+  builderScratchMiB?: number;
+  /** Wait for the build to complete. Defaults to true. */
+  wait?: boolean;
+  pollInterval?: number;
+  waitTimeout?: number | null;
+  /** Directory for temporary packaging artifacts. */
+  tempDir?: string;
+  /** Per-upload inactivity timeout in seconds. */
+  uploadTimeout?: number | null;
+}
+
+export interface BuildSandboxImageFromDockerImageOptions extends SandboxImageBuildCommonOptions {
+  dockerImage: string;
+  expectedImageDigest?: string;
+}
+
+export interface BuildSandboxImageFromDockerfileOptions extends SandboxImageBuildCommonOptions {
+  contextPath: string;
+  dockerfile?: string;
+  /** Send the build context to Hyperbrowser (default) instead of building with local Docker. */
+  remote?: boolean;
+  remoteFullContext?: boolean;
+  expectedContextFingerprint?: string;
+  dockerTag?: string;
+  buildArgs?: Record<string, string>;
+}
+
+export interface GetOrBuildSandboxImageOptions {
+  /** Cancel this caller's polling; accepted builds and uploads continue independently. */
+  signal?: AbortSignal;
+  contextPath?: string;
+  dockerImage?: string;
+  imageNamePrefix?: string;
+  dockerfile?: string;
+  platform?: string;
+  remoteFullContext?: boolean;
+  expectedContextFingerprint?: string;
+  expectedImageDigest?: string;
+  imageInit?: SandboxImageInit;
+  imageConfigUser?: string;
+  builderCpus?: number;
+  builderMemoryMiB?: number;
+  builderScratchMiB?: number;
+  forceBuild?: boolean;
+  wait?: boolean;
+  pollInterval?: number;
+  waitTimeout?: number | null;
+  uploadTimeout?: number | null;
+  tempDir?: string;
+}
+
+export interface SandboxImageBuildListParams {
+  status?: SandboxImageBuildStatus;
   limit?: number;
 }
 
-export interface FirecrackerImageBuildListResponse {
-  builds: FirecrackerImageBuild[];
+export interface SandboxImageBuildListResponse {
+  builds: SandboxImageBuild[];
 }
 
 export interface SandboxMemorySnapshotParams {
@@ -264,7 +583,7 @@ export interface SandboxExposeResult {
   port: number;
   auth: boolean;
   url: string;
-  browserUrl?: string;
+  browserUrl?: string | null;
   browserUrlExpiresAt?: string | null;
 }
 
@@ -282,7 +601,11 @@ export type SandboxProcessStatus =
   | "timed_out";
 
 export interface SandboxExecParams {
+  /** Cancel local collection without killing the detached command. */
+  signal?: AbortSignal;
   command: string;
+  /** Maximum combined stdout/stderr bytes collected locally. Defaults to 64 MiB. */
+  maxOutputBytes?: number;
   /** @deprecated Legacy compatibility only. Converted into a single shell command string. */
   args?: string[];
   cwd?: string;
@@ -290,7 +613,31 @@ export interface SandboxExecParams {
   timeoutMs?: number;
   timeoutSec?: number;
   runAs?: string;
-  /** @deprecated Ignored for process APIs. Commands always execute via `/bin/sh -lc` server-side. */
+  /**
+   * Stored secrets to deliver as environment variables of this process only.
+   * The process is started through the control API, which has the sandbox
+   * service decrypt them; requires the API key's `secrets.use` scope. Anything
+   * running as the same user (or root) in the sandbox can read the process's
+   * environment, and the sandbox is marked as containing secrets.
+   *
+   * Output is read back from the process's retained output rather than the
+   * start stream, so `maxOutputBytes` does not apply.
+   */
+  secrets?: SandboxSecrets;
+  /**
+   * A vault whose entries become environment variables of this process,
+   * delivered like `secrets`. `secrets` is merged over it and wins on a
+   * clash; `env` can't set a variable either of them sets. Together they hold
+   * at most 32 variables.
+   */
+  vault?: SandboxVaultSource;
+  /**
+   * Fields of a 1Password vault, read with an `op_token` secret when the
+   * process starts and delivered like `secrets`. A variable set here can't
+   * also be set by `vault`, `secrets` or `env`.
+   */
+  onePassword?: SandboxOnePassword;
+  /** @deprecated Ignored for process APIs. */
   useShell?: boolean;
 }
 
@@ -300,12 +647,12 @@ export interface SandboxProcessSummary {
   id: string;
   status: SandboxProcessStatus;
   command: string;
-  args?: string[];
+  args?: string[] | null;
   cwd: string;
-  pid?: number;
+  pid?: number | null;
   exitCode?: number | null;
   startedAt: number;
-  completedAt?: number;
+  completedAt?: number | null;
 }
 
 export interface SandboxProcessResult {
@@ -315,8 +662,10 @@ export interface SandboxProcessResult {
   stdout: string;
   stderr: string;
   startedAt: number;
-  completedAt?: number;
-  error?: string;
+  completedAt?: number | null;
+  error?: string | null;
+  outputTruncated?: boolean;
+  lastSeq?: number | null;
 }
 
 export interface SandboxProcessListParams {
@@ -345,17 +694,19 @@ export interface SandboxProcessStdinParams {
   eof?: boolean;
 }
 
-export type SandboxProcessStreamEvent =
-  | {
-      type: "stdout" | "stderr" | "system";
-      seq: number;
-      data: string;
-      timestamp: number;
-    }
-  | {
-      type: "exit";
-      result: SandboxProcessResult;
-    };
+export interface SandboxProcessOutputEvent {
+  type: "stdout" | "stderr" | "system";
+  seq: number;
+  data: string;
+  timestamp: number;
+}
+
+export interface SandboxProcessExitEvent {
+  type: "exit";
+  result: SandboxProcessResult;
+}
+
+export type SandboxProcessStreamEvent = SandboxProcessOutputEvent | SandboxProcessExitEvent;
 
 export type SandboxFileType = "file" | "dir";
 
@@ -499,17 +850,17 @@ export interface SandboxTerminalOutputChunk {
 export interface SandboxTerminalStatus {
   id: string;
   command: string;
-  args?: string[];
+  args?: string[] | null;
   cwd: string;
-  pid?: number;
+  pid?: number | null;
   running: boolean;
   exitCode?: number | null;
-  error?: string;
+  error?: string | null;
   timedOut?: boolean;
   rows: number;
   cols: number;
   startedAt: number;
-  finishedAt?: number;
+  finishedAt?: number | null;
   output?: SandboxTerminalOutputChunk[];
 }
 
@@ -531,3 +882,63 @@ export type SandboxTerminalEvent =
       type: "exit";
       status: SandboxTerminalStatus;
     };
+
+/** True streaming transfer inputs; strings in iterable chunks are UTF-8. */
+export type SandboxFileUploadStream =
+  | AsyncIterable<Uint8Array | string>
+  | Iterable<Uint8Array | string>;
+export interface SandboxFileUploadStreamOptions {
+  contentLength?: number;
+  signal?: AbortSignal;
+}
+export interface SandboxFileDownloadStreamOptions {
+  signal?: AbortSignal;
+}
+export interface SandboxFileMoveParams {
+  source: string;
+  destination: string;
+  overwrite?: boolean;
+}
+export interface SandboxFileRenameOptions {
+  overwrite?: boolean;
+}
+export interface SandboxFileWatchParams {
+  recursive?: boolean;
+}
+export interface SandboxFileWatchEvent {
+  seq: number;
+  path: string;
+  op: string;
+  timestamp: number;
+}
+export interface SandboxFileWatchStatus {
+  id: string;
+  path: string;
+  recursive: boolean;
+  active: boolean;
+  error?: string | null;
+  createdAt: number;
+  stoppedAt?: number | null;
+  oldestSeq?: number;
+  lastSeq?: number;
+  eventCount?: number;
+  events?: SandboxFileWatchEvent[] | null;
+}
+export interface SandboxFileWatchEventsParams {
+  cursor?: number;
+  route?: "ws" | "stream";
+  signal?: AbortSignal;
+}
+export type SandboxFileWatchStreamEvent =
+  | { type: "event"; event: SandboxFileWatchEvent }
+  | { type: "done"; status: SandboxFileWatchStatus };
+
+export type StartSandboxFromSnapshotParams = Extract<CreateSandboxParams, { snapshotName: string }>;
+export interface SandboxRuntimeSession {
+  sandboxId: string;
+  status: SandboxStatus;
+  region: SessionRegion;
+  token: string;
+  tokenExpiresAt: string | null;
+  runtime: SandboxRuntimeTarget;
+}

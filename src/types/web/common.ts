@@ -1,4 +1,4 @@
-import { Country, State } from "../constants";
+import { Country, OperatingSystem, State } from "../constants";
 import { ScreenConfig } from "../session";
 import { BrandingProfile } from "./branding";
 
@@ -32,6 +32,16 @@ export interface PageData {
   status: PageStatus;
   error?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * HTTP status of the page the content came from. Absent when the browser
+   * received no response.
+   */
+  statusCode?: number;
+  /**
+   * URL the page ended on after redirects. For a document such as a PDF, the
+   * URL of the downloaded file.
+   */
+  finalUrl?: string;
   markdown?: string;
   html?: string;
   links?: string[];
@@ -94,6 +104,8 @@ export interface FetchBrowserOptions {
   screen?: ScreenConfig;
   profileId?: string;
   solveCaptchas?: boolean;
+  operatingSystem?: OperatingSystem;
+  disableSoftwareWebGL?: boolean;
   location?: FetchBrowserLocationOptions;
 }
 

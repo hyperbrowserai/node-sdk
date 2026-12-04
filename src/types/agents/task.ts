@@ -18,9 +18,9 @@ export interface AgentTaskSummary {
 
 export interface AgentTaskListResponse {
   tasks: AgentTaskSummary[];
-  totalCount: number;
-  page: number;
-  perPage: number;
+  totalCount?: number;
+  page?: number;
+  perPage?: number;
 }
 
 export interface StartTaskParams {
