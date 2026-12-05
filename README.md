@@ -4,6 +4,10 @@ Checkout the full documentation [here](https://hyperbrowser.ai/docs)
 
 ## Installation
 
+Supported Node.js versions are 22.20.0 through the 22.x line, and 24.5.0 or any
+newer major. Those official builds bundle OpenSSL 3.5 or newer. The SDK uses
+Node's default HTTPS stack, which offers the X25519MLKEM768 key-exchange group.
+
 Hyperbrowser can be installed via npm by running:
 
 ```bash
@@ -1165,8 +1169,9 @@ response types remain under `@hyperbrowser/sdk/types`.
 
 ### Development checks
 
-The supported Node baseline is 20.20.2. Run `yarn build`, `yarn typecheck`,
-`yarn lint`, and `yarn test` for local verification. Tests share `vitest.config.ts`:
+Supported Node.js versions are 22.20.0 through the 22.x line, and 24.5.0 or newer.
+Run `yarn build`, `yarn typecheck`, `yarn lint`, and `yarn test` for local
+verification. Tests share `vitest.config.ts`:
 
 - `tests/unit`: isolated logic and mocked contracts (`yarn test:unit`).
 - `tests/integration`: local HTTP, WebSocket, filesystem, and subprocess tests
