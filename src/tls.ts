@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import crypto from "node:crypto";
 import type { Agent as HttpAgent, ClientRequest } from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -177,6 +178,8 @@ export interface ResolvedTlsPolicy {
   groups: string[];
   tls12Enabled: boolean;
   tls13Enabled: boolean;
+  tls12HasExplicitGroups?: boolean;
+  tls13HasExplicitGroups?: boolean;
 }
 
 export interface ResolveTlsPolicyOptions {
@@ -559,6 +562,8 @@ export const resolveTlsPolicy = (
     groups,
     tls12Enabled: v12.enabled,
     tls13Enabled: v13.enabled,
+    tls12HasExplicitGroups: v12.groups.length > 0,
+    tls13HasExplicitGroups: v13.groups.length > 0,
   };
 };
 
@@ -914,6 +919,29 @@ export interface ExtractHandshakeContext {
   serverHelloGroup?: number;
 }
 
+export const resolveSocketKeyExchange = (
+  tlsSocket: tls.TLSSocket,
+  serverHelloGroup?: number
+): string | null => {
+  const ephemeral =
+    typeof tlsSocket.getEphemeralKeyInfo === "function"
+      ? (tlsSocket.getEphemeralKeyInfo() as { type?: string; name?: string; size?: number } | null)
+      : null;
+
+  if (ephemeral && typeof ephemeral.name === "string" && ephemeral.name.length > 0) {
+    return normalizeCurveOrGroupName(ephemeral.name);
+  }
+  if (ephemeral && ephemeral.type === "DH" && typeof ephemeral.size === "number") {
+    return `FFDHE-${ephemeral.size}`;
+  }
+  if (serverHelloGroup !== undefined) {
+    return (
+      NAMED_GROUP_BY_ID[serverHelloGroup] ?? `0x${serverHelloGroup.toString(16).padStart(4, "0")}`
+    );
+  }
+  return null;
+};
+
 export const extractTlsHandshakeEvent = (
   tlsSocket: tls.TLSSocket,
   context: ExtractHandshakeContext = {}
@@ -921,22 +949,7 @@ export const extractTlsHandshakeEvent = (
   const protocol = tlsSocket.getProtocol() ?? null;
   const cipherInfo = tlsSocket.getCipher();
   const cipherSuite = cipherInfo?.name || cipherInfo?.standardName || null;
-
-  let keyExchange: string | null = null;
-  const ephemeral =
-    typeof tlsSocket.getEphemeralKeyInfo === "function"
-      ? (tlsSocket.getEphemeralKeyInfo() as { type?: string; name?: string; size?: number } | null)
-      : null;
-
-  if (ephemeral && typeof ephemeral.name === "string" && ephemeral.name.length > 0) {
-    keyExchange = normalizeCurveOrGroupName(ephemeral.name);
-  } else if (ephemeral && ephemeral.type === "DH" && typeof ephemeral.size === "number") {
-    keyExchange = `FFDHE-${ephemeral.size}`;
-  } else if (context.serverHelloGroup !== undefined) {
-    keyExchange =
-      NAMED_GROUP_BY_ID[context.serverHelloGroup] ??
-      `0x${context.serverHelloGroup.toString(16).padStart(4, "0")}`;
-  }
+  const keyExchange = resolveSocketKeyExchange(tlsSocket, context.serverHelloGroup);
 
   const peerCert =
     typeof tlsSocket.getPeerCertificate === "function"
@@ -1049,7 +1062,111 @@ interface TlsConnectScopeContext {
 
 const tlsConnectScope = new AsyncLocalStorage<TlsConnectScopeContext>();
 const capturedSocketStates = new WeakMap<object, ServerHelloCaptureState>();
+const validatedSocketGroups = new WeakMap<object, string | null>();
+const validatedSessionGroups = new Map<string, string>();
+const MAX_VALIDATED_SESSIONS = 512;
 let tlsConnectHookInstalled = false;
+
+const recordValidatedSessionGroup = (sessionBuf: unknown, group: string): void => {
+  if (!Buffer.isBuffer(sessionBuf) || sessionBuf.length === 0) {
+    return;
+  }
+  const key = crypto.createHash("sha256").update(sessionBuf).digest("hex");
+  if (!validatedSessionGroups.has(key) && validatedSessionGroups.size >= MAX_VALIDATED_SESSIONS) {
+    const oldest = validatedSessionGroups.keys().next().value;
+    if (oldest !== undefined) {
+      validatedSessionGroups.delete(oldest);
+    }
+  }
+  validatedSessionGroups.set(key, group);
+};
+
+const lookupValidatedSessionGroup = (tlsSocket: tls.TLSSocket): string | null => {
+  if (typeof tlsSocket.getSession !== "function") {
+    return null;
+  }
+  const sessionBuf = tlsSocket.getSession();
+  if (!Buffer.isBuffer(sessionBuf) || sessionBuf.length === 0) {
+    return null;
+  }
+  const key = crypto.createHash("sha256").update(sessionBuf).digest("hex");
+  return validatedSessionGroups.get(key) ?? null;
+};
+
+const evaluateSocketPolicyViolation = (
+  tlsSocket: tls.TLSSocket,
+  policy: ResolvedTlsPolicy
+): HyperbrowserError | null => {
+  const protocol = typeof tlsSocket.getProtocol === "function" ? tlsSocket.getProtocol() : null;
+  if (
+    protocol === null ||
+    (protocol === "TLSv1.2" && !policy.tls12Enabled) ||
+    (protocol === "TLSv1.3" && !policy.tls13Enabled) ||
+    (protocol !== "TLSv1.2" && protocol !== "TLSv1.3")
+  ) {
+    return new HyperbrowserError(
+      `Delegated HTTPS connection negotiated "${protocol ?? "unknown"}", which violates the configured TLS policy (${policy.minVersion}..${policy.maxVersion})`
+    );
+  }
+
+  const cipherName =
+    typeof tlsSocket.getCipher === "function" ? tlsSocket.getCipher()?.name : undefined;
+  const allowedCiphers = new Set(policy.ciphers.split(":").filter(Boolean));
+  if (!cipherName || !allowedCiphers.has(cipherName)) {
+    return new HyperbrowserError(
+      `Delegated HTTPS connection negotiated cipher "${cipherName ?? "unknown"}", which is not permitted by the configured TLS policy`
+    );
+  }
+
+  const allowedGroups =
+    protocol === "TLSv1.3"
+      ? policy.groups
+      : policy.groups.filter((group) => !isTls13OnlyGroup(group));
+
+  const isReused =
+    typeof tlsSocket.isSessionReused === "function" && Boolean(tlsSocket.isSessionReused());
+
+  const capturedGroup = capturedSocketStates.get(tlsSocket)?.keyShareGroup;
+  let keyExchange = resolveSocketKeyExchange(tlsSocket, capturedGroup);
+  if (keyExchange === null && validatedSocketGroups.has(tlsSocket)) {
+    keyExchange = validatedSocketGroups.get(tlsSocket) ?? null;
+  }
+  if (keyExchange === null && isReused) {
+    keyExchange = lookupValidatedSessionGroup(tlsSocket);
+  }
+
+  if (keyExchange !== null) {
+    if (!allowedGroups.includes(keyExchange)) {
+      return new HyperbrowserError(
+        `Delegated HTTPS connection negotiated key-exchange group "${keyExchange}", which is not permitted by the configured TLS policy ([${allowedGroups.join(", ")}])`
+      );
+    }
+    validatedSocketGroups.set(tlsSocket, keyExchange);
+    if (typeof tlsSocket.getSession === "function") {
+      recordValidatedSessionGroup(tlsSocket.getSession(), keyExchange);
+    }
+    if (typeof tlsSocket.once === "function") {
+      tlsSocket.once("session", (sessionBuf: Buffer) => {
+        recordValidatedSessionGroup(sessionBuf, keyExchange!);
+      });
+    }
+    return null;
+  }
+
+  const hasExplicitPin =
+    protocol === "TLSv1.3"
+      ? Boolean(policy.tls13HasExplicitGroups)
+      : Boolean(policy.tls12HasExplicitGroups);
+
+  if (isReused && protocol === "TLSv1.2" && !hasExplicitPin) {
+    validatedSocketGroups.set(tlsSocket, null);
+    return null;
+  }
+
+  return new HyperbrowserError(
+    `Delegated HTTPS connection could not verify negotiated key-exchange group against the configured TLS policy ([${allowedGroups.join(", ")}])`
+  );
+};
 
 type UnderlyingDuplexSocket = Duplex & {
   setNoDelay?: (noDelay?: boolean) => unknown;
@@ -1217,14 +1334,35 @@ const ensureTlsConnectHook = (): void => {
         }
       : normalized.options;
 
-    if (!scope.captureTelemetry) {
+    const shouldCaptureServerHello = scope.captureTelemetry || Boolean(scope.policy);
+    if (!shouldCaptureServerHello) {
       return callback ? origTlsConnect(rawOpts, callback) : origTlsConnect(rawOpts);
     }
 
+    const attachPreConnectPolicyGuard = (sock: tls.TLSSocket): void => {
+      if (scope.policy && typeof sock.prependOnceListener === "function") {
+        const activePolicy = scope.policy;
+        sock.prependOnceListener("secureConnect", () => {
+          const violation = evaluateSocketPolicyViolation(sock, activePolicy);
+          if (violation) {
+            sock.destroy(violation);
+          }
+        });
+      }
+    };
+
     const existingSocket = rawOpts.socket as UnderlyingDuplexSocket | undefined;
     if (existingSocket?.[kServerHelloState]) {
-      const sock = callback ? origTlsConnect(rawOpts, callback) : origTlsConnect(rawOpts);
+      const sock = origTlsConnect(rawOpts);
       capturedSocketStates.set(sock, existingSocket[kServerHelloState]!);
+      attachPreConnectPolicyGuard(sock);
+      if (callback) {
+        sock.once("secureConnect", () => {
+          if (!sock.destroyed) {
+            callback();
+          }
+        });
+      }
       return sock;
     }
 
@@ -1261,9 +1399,7 @@ const ensureTlsConnectHook = (): void => {
       ...(defaultServername !== undefined ? { servername: defaultServername } : {}),
     };
 
-    const tlsSocket = callback
-      ? origTlsConnect(wrappedOptions, callback)
-      : origTlsConnect(wrappedOptions);
+    const tlsSocket = origTlsConnect(wrappedOptions);
 
     if (typeof underlying.setNoDelay === "function") {
       tlsSocket.setNoDelay = (noDelay?: boolean) => {
@@ -1293,6 +1429,14 @@ const ensureTlsConnectHook = (): void => {
     }
 
     capturedSocketStates.set(tlsSocket, state);
+    attachPreConnectPolicyGuard(tlsSocket);
+    if (callback) {
+      tlsSocket.once("secureConnect", () => {
+        if (!tlsSocket.destroyed) {
+          callback();
+        }
+      });
+    }
     return tlsSocket;
   };
 
@@ -1391,35 +1535,15 @@ const verifySocketSatisfiesPolicy = (
   tlsSocket: tls.TLSSocket,
   policy: ResolvedTlsPolicy
 ): boolean => {
-  const protocol = typeof tlsSocket.getProtocol === "function" ? tlsSocket.getProtocol() : null;
-  if (
-    protocol !== null &&
-    ((protocol === "TLSv1.2" && !policy.tls12Enabled) ||
-      (protocol === "TLSv1.3" && !policy.tls13Enabled) ||
-      (protocol !== "TLSv1.2" && protocol !== "TLSv1.3"))
-  ) {
-    const err = new HyperbrowserError(
-      `Delegated HTTPS connection negotiated "${protocol}", which violates the configured TLS policy (${policy.minVersion}..${policy.maxVersion})`
-    );
-    tlsSocket.destroy(err);
-    req.destroy(err);
+  if (tlsSocket.destroyed) {
     return false;
   }
-
-  const cipherName =
-    typeof tlsSocket.getCipher === "function" ? tlsSocket.getCipher()?.name : undefined;
-  if (cipherName) {
-    const allowedCiphers = new Set(policy.ciphers.split(":").filter(Boolean));
-    if (!allowedCiphers.has(cipherName)) {
-      const err = new HyperbrowserError(
-        `Delegated HTTPS connection negotiated cipher "${cipherName}", which is not permitted by the configured TLS policy`
-      );
-      tlsSocket.destroy(err);
-      req.destroy(err);
-      return false;
-    }
+  const violation = evaluateSocketPolicyViolation(tlsSocket, policy);
+  if (violation) {
+    tlsSocket.destroy(violation);
+    req.destroy(violation);
+    return false;
   }
-
   return true;
 };
 

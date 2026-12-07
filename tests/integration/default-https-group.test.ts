@@ -1224,4 +1224,237 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("delegated custom https.Agent with explicit secureContext or pooled sockets fails closed on group/version/cipher violations before sending HTTP bytes", async () => {
+    let serverReceivedRequests = 0;
+    let serverReceivedPlaintextBytes = 0;
+
+    const server = https.createServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        ecdhCurve: runtimeSupportsMlkem ? "X25519MLKEM768:X25519:P-256" : "X25519:P-256",
+      },
+      (_req, res) => {
+        serverReceivedRequests += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ usage: 1, remaining: 99, limit: 100 }));
+      }
+    );
+    server.on("secureConnection", (tlsSock) => {
+      tlsSock.on("data", (chunk: Buffer) => {
+        serverReceivedPlaintextBytes += chunk.length;
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      // 1. Explicit secureContext capped at TLSv1.2 rejected under {"v1.3": "*"} before sending HTTP bytes
+      const tls12ContextAgent = new https.Agent({
+        keepAlive: false,
+        secureContext: tls.createSecureContext({
+          maxVersion: "TLSv1.2",
+          ca: ecCert.certPem,
+        }),
+      });
+      try {
+        const client = new HyperbrowserClient({
+          apiKey: "hb_secret_never_sent",
+          baseUrl: `https://127.0.0.1:${port}`,
+          tlsPolicy: { "v1.3": "*" },
+          agent: tls12ContextAgent,
+        });
+        await expect(client.team.getCreditInfo()).rejects.toThrow(/negotiated "TLSv1\.2"/i);
+        await new Promise((r) => setTimeout(r, 25));
+        expect(serverReceivedRequests).toBe(0);
+        expect(serverReceivedPlaintextBytes).toBe(0);
+      } finally {
+        tls12ContextAgent.destroy();
+      }
+
+      // 2. Explicit secureContext allowing only classical P-256 rejected under {"v1.3": ["X25519"]} before sending HTTP bytes
+      const p256ContextAgent = new https.Agent({
+        keepAlive: false,
+        secureContext: tls.createSecureContext({
+          ecdhCurve: "P-256",
+          ca: ecCert.certPem,
+        }),
+      });
+      try {
+        const client = new HyperbrowserClient({
+          apiKey: "hb_secret_never_sent",
+          baseUrl: `https://127.0.0.1:${port}`,
+          tlsPolicy: { "v1.3": ["X25519"] },
+          agent: p256ContextAgent,
+        });
+        await expect(client.team.getCreditInfo()).rejects.toThrow(
+          /negotiated key-exchange group "P-256"/i
+        );
+        await new Promise((r) => setTimeout(r, 25));
+        expect(serverReceivedRequests).toBe(0);
+        expect(serverReceivedPlaintextBytes).toBe(0);
+      } finally {
+        p256ContextAgent.destroy();
+      }
+
+      // 3. Pre-warmed keepAlive socket on P-256 in a host-pooled custom agent is rejected before sending HTTP bytes
+      class HostPooledAgent extends https.Agent {
+        getName(): string {
+          return "host-only-pool-key";
+        }
+      }
+      const sharedKeepAliveAgent = new HostPooledAgent({
+        keepAlive: true,
+        ecdhCurve: "P-256",
+        ca: ecCert.certPem,
+      });
+      try {
+        // Warm the pool outside the strict client so freeSockets holds an open P-256 TLSSocket
+        await new Promise<void>((resolve, reject) => {
+          https
+            .get(`https://127.0.0.1:${port}/warm`, { agent: sharedKeepAliveAgent }, (res) => {
+              res.resume();
+              res.on("end", () => resolve());
+            })
+            .on("error", reject);
+        });
+        const requestsAfterWarm = serverReceivedRequests;
+        const bytesAfterWarm = serverReceivedPlaintextBytes;
+
+        const strictX25519Client = new HyperbrowserClient({
+          apiKey: "hb_secret_never_sent",
+          baseUrl: `https://127.0.0.1:${port}`,
+          tlsPolicy: { "v1.3": ["X25519"] },
+          agent: sharedKeepAliveAgent,
+        });
+        await expect(strictX25519Client.team.getCreditInfo()).rejects.toThrow(
+          /negotiated key-exchange group "P-256"/i
+        );
+        await new Promise((r) => setTimeout(r, 25));
+        expect(serverReceivedRequests).toBe(requestsAfterWarm);
+        expect(serverReceivedPlaintextBytes).toBe(bytesAfterWarm);
+      } finally {
+        sharedKeepAliveAgent.destroy();
+      }
+
+      // 4. On OpenSSL 3.5+, explicit secureContext with classical X25519 fails closed under {"v1.3": ["X25519MLKEM768"]}
+      //    while explicit secureContext with X25519MLKEM768 succeeds (even with logTls: false)!
+      if (runtimeSupportsMlkem) {
+        const classicalContextAgent = new https.Agent({
+          keepAlive: false,
+          secureContext: tls.createSecureContext({
+            ecdhCurve: "X25519",
+            ca: ecCert.certPem,
+          }),
+        });
+        try {
+          const requestsBefore = serverReceivedRequests;
+          const bytesBefore = serverReceivedPlaintextBytes;
+          const pqcPinnedClient = new HyperbrowserClient({
+            apiKey: "hb_secret_never_sent",
+            baseUrl: `https://127.0.0.1:${port}`,
+            tlsPolicy: { "v1.3": ["X25519MLKEM768"] },
+            agent: classicalContextAgent,
+          });
+          await expect(pqcPinnedClient.team.getCreditInfo()).rejects.toThrow(
+            /negotiated key-exchange group "X25519"/i
+          );
+          await new Promise((r) => setTimeout(r, 25));
+          expect(serverReceivedRequests).toBe(requestsBefore);
+          expect(serverReceivedPlaintextBytes).toBe(bytesBefore);
+        } finally {
+          classicalContextAgent.destroy();
+        }
+
+        const pqcContextAgent = new https.Agent({
+          keepAlive: true,
+          secureContext: tls.createSecureContext({
+            ecdhCurve: "X25519MLKEM768",
+            ca: ecCert.certPem,
+          }),
+        });
+        try {
+          const pqcOkClient = new HyperbrowserClient({
+            apiKey: "test-key",
+            baseUrl: `https://127.0.0.1:${port}`,
+            tlsPolicy: { "v1.3": ["X25519MLKEM768"] },
+            agent: pqcContextAgent,
+          });
+          await expect(pqcOkClient.team.getCreditInfo()).resolves.toMatchObject({
+            usage: 1,
+            remaining: 99,
+          });
+          // Second keepAlive request on the validated PQC socket also succeeds
+          await expect(pqcOkClient.team.getCreditInfo()).resolves.toMatchObject({
+            usage: 1,
+            remaining: 99,
+          });
+        } finally {
+          pqcContextAgent.destroy();
+        }
+      }
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // 5. Explicit secureContext forcing static-RSA TLS 1.2 fails closed before sending HTTP bytes under default policy
+    let staticRsaBytes = 0;
+    const rsaServer = https.createServer(
+      {
+        key: rsaCert.keyPem,
+        cert: rsaCert.certPem,
+        minVersion: "TLSv1.2",
+        maxVersion: "TLSv1.2",
+        ciphers: "AES128-GCM-SHA256",
+      },
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ usage: 1, remaining: 99, limit: 100 }));
+      }
+    );
+    rsaServer.on("secureConnection", (tlsSock) => {
+      tlsSock.on("data", (chunk: Buffer) => {
+        staticRsaBytes += chunk.length;
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      rsaServer.once("error", reject);
+      rsaServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const rsaAddr = rsaServer.address();
+    const rsaPort = typeof rsaAddr === "object" && rsaAddr ? rsaAddr.port : 0;
+
+    const staticRsaContextAgent = new https.Agent({
+      keepAlive: false,
+      secureContext: tls.createSecureContext({
+        minVersion: "TLSv1.2",
+        maxVersion: "TLSv1.2",
+        ciphers: "AES128-GCM-SHA256",
+        ca: rsaCert.certPem,
+      }),
+    });
+    try {
+      const client = new HyperbrowserClient({
+        apiKey: "hb_secret_never_sent",
+        baseUrl: `https://127.0.0.1:${rsaPort}`,
+        agent: staticRsaContextAgent,
+      });
+      await expect(client.team.getCreditInfo()).rejects.toThrow(
+        /negotiated cipher "AES128-GCM-SHA256"/i
+      );
+      await new Promise((r) => setTimeout(r, 25));
+      expect(staticRsaBytes).toBe(0);
+    } finally {
+      staticRsaContextAgent.destroy();
+      rsaServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => rsaServer.close(() => resolve()));
+    }
+  });
 });
