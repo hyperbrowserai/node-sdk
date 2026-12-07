@@ -1,7 +1,11 @@
+import http from "node:http";
+import https from "node:https";
 import tls from "node:tls";
+import { URL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import { HyperbrowserClient, HyperbrowserError } from "../../src/client";
 import {
+  createClientNetworkRuntime,
   DEFAULT_TLS_POLICY,
   extractTlsHandshakeEvent,
   inspectCertificateDer,
@@ -372,5 +376,47 @@ describe("TLS certificate & ServerHello telemetry helpers", () => {
     });
     expect(JSON.stringify(event)).not.toContain("secret");
     expect(JSON.stringify(event)).not.toContain("token");
+  });
+
+  test("preserves explicit config.agent on http: URLs even when agent.protocol is https:", () => {
+    const proxyLikeHttpsProtocolAgent = new https.Agent();
+    expect((proxyLikeHttpsProtocolAgent as https.Agent & { protocol?: string }).protocol).toBe(
+      "https:"
+    );
+    const agentBaseStyleAgent = new http.Agent();
+    (agentBaseStyleAgent as http.Agent & { protocol?: string }).protocol = undefined;
+
+    try {
+      const withHttpsProto = createClientNetworkRuntime({ agent: proxyLikeHttpsProtocolAgent });
+      const selectedHttp = withHttpsProto.agentSelector(new URL("http://api.example.test/v1"));
+      expect(selectedHttp).toBeDefined();
+      expect((selectedHttp as { protocol?: string }).protocol).toBe("http:");
+      expect(withHttpsProto.agentSelector(new URL("https://api.example.test/v1"))).toBeDefined();
+
+      const withAgentBase = createClientNetworkRuntime({ agent: agentBaseStyleAgent });
+      expect(withAgentBase.agentSelector(new URL("http://api.example.test/v1"))).toBe(
+        agentBaseStyleAgent
+      );
+
+      const customHttpAgent = new http.Agent();
+      const withSelector = createClientNetworkRuntime({
+        agent: (parsed) =>
+          parsed.protocol === "http:" ? customHttpAgent : proxyLikeHttpsProtocolAgent,
+      });
+      expect(withSelector.agentSelector(new URL("http://api.example.test/v1"))).toBe(
+        customHttpAgent
+      );
+
+      const withFalse = createClientNetworkRuntime({ agent: false });
+      expect(withFalse.agentSelector(new URL("http://api.example.test/v1"))).toBe(false);
+      const unpooledHttps = withFalse.agentSelector(new URL("https://api.example.test/v1"));
+      expect(typeof unpooledHttps).toBe("object");
+
+      const defaultRuntime = createClientNetworkRuntime();
+      expect(defaultRuntime.agentSelector(new URL("http://api.example.test/v1"))).toBeUndefined();
+    } finally {
+      proxyLikeHttpsProtocolAgent.destroy();
+      agentBaseStyleAgent.destroy();
+    }
   });
 });

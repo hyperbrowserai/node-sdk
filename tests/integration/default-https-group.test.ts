@@ -456,6 +456,8 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
           // Pooled second request does not emit a duplicate handshake event
           expect(events).toHaveLength(1);
           expect(events[0]!.tls_version).toBe("TLSv1.3");
+          expect(events[0]!.key_exchange).toBe(runtimeSupportsMlkem ? "X25519MLKEM768" : "X25519");
+          expect(events[0]!.is_pqc).toBe(runtimeSupportsMlkem);
         }
       );
     } finally {
@@ -790,6 +792,277 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
     } finally {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("routes http: and http:->https: redirects through explicit proxy config.agent (protocol='https:') and reports X25519MLKEM768", async () => {
+    await withHttpsServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        ecdhCurve: runtimeSupportsMlkem ? "X25519MLKEM768:X25519" : "X25519",
+      },
+      async (httpsPort) => {
+        let directOriginHttpHits = 0;
+        const originHttp = http.createServer((req, res) => {
+          if (req.headers["x-via-proxy"] !== "1") {
+            directOriginHttpHits += 1;
+          }
+          res.writeHead(302, { Location: `https://127.0.0.1:${httpsPort}${req.url ?? "/"}` });
+          res.end();
+        });
+        await new Promise<void>((resolve, reject) => {
+          originHttp.once("error", reject);
+          originHttp.listen(0, "127.0.0.1", () => resolve());
+        });
+        const originAddr = originHttp.address();
+        const originHttpPort = typeof originAddr === "object" && originAddr ? originAddr.port : 0;
+
+        let proxyHttpRequests = 0;
+        let proxyConnectRequests = 0;
+        const activeTunnelSockets = new Set<{ destroy(): unknown }>();
+        const proxyServer = http.createServer((req, res) => {
+          proxyHttpRequests += 1;
+          const targetUrl = new URL(req.url ?? "/", `http://${req.headers.host}`);
+          const upstreamReq = http.request(
+            targetUrl,
+            {
+              method: req.method,
+              headers: { ...req.headers, "x-via-proxy": "1" },
+            },
+            (upstreamRes) => {
+              res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+              upstreamRes.pipe(res);
+            }
+          );
+          req.pipe(upstreamReq);
+        });
+        proxyServer.on("connect", (req, clientSocket, head) => {
+          proxyConnectRequests += 1;
+          activeTunnelSockets.add(clientSocket);
+          const [targetHost, targetPort] = (req.url ?? "").split(":");
+          const upstream = net.connect(Number(targetPort), targetHost || "127.0.0.1", () => {
+            clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+            if (head.length > 0) {
+              upstream.write(head);
+            }
+            upstream.pipe(clientSocket);
+            clientSocket.pipe(upstream);
+          });
+          activeTunnelSockets.add(upstream);
+          upstream.on("error", () => clientSocket.destroy());
+          clientSocket.on("error", () => upstream.destroy());
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          proxyServer.once("error", reject);
+          proxyServer.listen(0, "127.0.0.1", () => resolve());
+        });
+        const proxyAddr = proxyServer.address();
+        const proxyPort = typeof proxyAddr === "object" && proxyAddr ? proxyAddr.port : 0;
+
+        // Custom proxy agent with protocol === "https:" (matching https-proxy-agent / proxy-agent)
+        // that tunnels https: via CONNECT and forwards http: via the HTTP proxy!
+        class DualHopProxyAgent extends https.Agent {
+          addRequest(req: http.ClientRequest, options: https.RequestOptions): void {
+            const isHttps =
+              options.protocol === "https:" ||
+              (options as { _defaultAgent?: { protocol?: string } })._defaultAgent?.protocol ===
+                "https:";
+            if (!isHttps) {
+              req.path = `http://${options.hostname || options.host}:${options.port}${req.path}`;
+              const httpOpts: http.RequestOptions = {
+                ...options,
+                protocol: "http:",
+                host: "127.0.0.1",
+                hostname: "127.0.0.1",
+                port: proxyPort,
+              };
+              (
+                http.Agent.prototype as unknown as {
+                  addRequest: (r: http.ClientRequest, o: http.RequestOptions) => void;
+                }
+              ).addRequest.call(http.globalAgent, req, httpOpts);
+              return;
+            }
+
+            const proxySock = net.connect(proxyPort, "127.0.0.1", () => {
+              const authority = `${options.hostname || options.host}:${options.port}`;
+              proxySock.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+              let headerBuf = "";
+              const onData = (chunk: Buffer) => {
+                headerBuf += chunk.toString("latin1");
+                if (!headerBuf.includes("\r\n\r\n")) {
+                  return;
+                }
+                proxySock.off("data", onData);
+                proxySock.pause();
+                const tlsSock = tls.connect({
+                  ...(options as tls.ConnectionOptions),
+                  socket: proxySock,
+                  ca: ecCert.certPem,
+                  servername: "localhost",
+                });
+                req.onSocket(tlsSock);
+              };
+              proxySock.on("data", onData);
+            });
+            activeTunnelSockets.add(proxySock);
+            proxySock.on("error", (err) => req.destroy(err));
+          }
+        }
+
+        const proxyAgent = new DualHopProxyAgent({ keepAlive: false });
+        const events: TlsHandshakeEvent[] = [];
+
+        try {
+          const client = new HyperbrowserClient({
+            apiKey: "hb_proxy_test_key",
+            baseUrl: `http://127.0.0.1:${originHttpPort}`,
+            timeout: 5_000,
+            agent: proxyAgent,
+            onTlsHandshake: (event) => events.push(event),
+          });
+
+          const credits = await client.team.getCreditInfo();
+          expect(credits).toMatchObject({ usage: 5, remaining: 95 });
+          expect(directOriginHttpHits).toBe(0);
+          expect(proxyHttpRequests).toBe(1);
+          expect(proxyConnectRequests).toBe(1);
+          expect(events).toHaveLength(1);
+          expect(events[0]!.tls_version).toBe("TLSv1.3");
+          expect(events[0]!.key_exchange).toBe(runtimeSupportsMlkem ? "X25519MLKEM768" : "X25519");
+          expect(events[0]!.is_pqc).toBe(runtimeSupportsMlkem);
+        } finally {
+          proxyAgent.destroy();
+          for (const sock of activeTunnelSockets) {
+            sock.destroy();
+          }
+          proxyServer.closeAllConnections?.();
+          originHttp.closeAllConnections?.();
+          await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+          await new Promise<void>((resolve) => originHttp.close(() => resolve()));
+        }
+      }
+    );
+  });
+
+  test("reports X25519MLKEM768 PQC telemetry over Node built-in NODE_USE_ENV_PROXY=1 CONNECT tunnels", async () => {
+    // NODE_USE_ENV_PROXY was added in Node 22.21+; check runtime support first.
+    const probeAgent = new https.Agent({
+      proxyEnv: { HTTPS_PROXY: "http://127.0.0.1:9" },
+    } as https.AgentOptions);
+    const supportsNodeProxyEnv = Object.getOwnPropertySymbols(probeAgent).some(
+      (sym) =>
+        sym.description === "kProxyConfig" &&
+        Boolean((probeAgent as unknown as Record<symbol, unknown>)[sym])
+    );
+    probeAgent.destroy();
+    if (!supportsNodeProxyEnv) {
+      return;
+    }
+
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "hb-env-proxy-tls-"));
+    const caPath = path.join(tmpDir, "ca.pem");
+    writeFileSync(caPath, ecCert.certPem, "utf8");
+
+    let connectCount = 0;
+    const envTunnelSockets = new Set<{ destroy(): unknown }>();
+    const proxyServer = http.createServer();
+    proxyServer.on("connect", (req, clientSocket, head) => {
+      connectCount += 1;
+      envTunnelSockets.add(clientSocket);
+      const [targetHost, targetPort] = (req.url ?? "").split(":");
+      const upstream = net.connect(Number(targetPort), targetHost || "127.0.0.1", () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) {
+          upstream.write(head);
+        }
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      envTunnelSockets.add(upstream);
+      upstream.on("error", () => clientSocket.destroy());
+      clientSocket.on("error", () => upstream.destroy());
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      proxyServer.once("error", reject);
+      proxyServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const proxyAddr = proxyServer.address();
+    const proxyPort = typeof proxyAddr === "object" && proxyAddr ? proxyAddr.port : 0;
+
+    try {
+      await withHttpsServer(
+        {
+          key: ecCert.keyPem,
+          cert: ecCert.certPem,
+          ecdhCurve: runtimeSupportsMlkem ? "X25519MLKEM768:X25519" : "X25519",
+        },
+        async (httpsPort) => {
+          const srcIndexPath = path.join(__dirname, "../../src/index.ts");
+          const script = `
+            const { Hyperbrowser } = require(${JSON.stringify(srcIndexPath)});
+            (async () => {
+              const client = new Hyperbrowser({
+                apiKey: "hb_env_proxy_secret",
+                baseUrl: "https://127.0.0.1:${httpsPort}",
+              });
+              await client.team.getCreditInfo();
+              await client.team.getCreditInfo();
+            })().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          `;
+
+          const { stdout } = await execFileAsync(
+            process.execPath,
+            ["-r", "ts-node/register/transpile-only", "-e", script],
+            {
+              cwd: path.join(__dirname, "../.."),
+              env: {
+                ...process.env,
+                NODE_EXTRA_CA_CERTS: caPath,
+                NODE_USE_ENV_PROXY: "1",
+                HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+                NO_PROXY: "",
+                no_proxy: "",
+                HYPERBROWSER_LOG_TLS: "1",
+              },
+            }
+          );
+
+          expect(connectCount).toBe(1);
+          const lines = stdout
+            .trim()
+            .split("\n")
+            .filter((line) => line.trim().length > 0);
+          expect(lines).toHaveLength(1);
+          expect(stdout).not.toContain("hb_env_proxy_secret");
+
+          const parsed = JSON.parse(lines[0]!) as TlsHandshakeEvent;
+          expect(parsed).toMatchObject({
+            event: "tls_handshake",
+            component: "node-sdk",
+            host: "127.0.0.1",
+            port: httpsPort,
+            tls_version: "TLSv1.3",
+            key_exchange: runtimeSupportsMlkem ? "X25519MLKEM768" : "X25519",
+            is_pqc: runtimeSupportsMlkem,
+            cert_sig_alg: "ecdsa-with-SHA256",
+            mtc_indicated: false,
+          });
+        }
+      );
+    } finally {
+      for (const sock of envTunnelSockets) {
+        sock.destroy();
+      }
+      proxyServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
