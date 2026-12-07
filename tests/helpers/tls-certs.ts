@@ -42,9 +42,14 @@ export const derOid = (oid: string): Buffer => {
   return derElement(0x06, Buffer.from(bytes));
 };
 
-const derInteger = (buf: Buffer): Buffer => {
-  const needsZeroPad = (buf[0] ?? 0) >= 0x80;
-  return derElement(0x02, needsZeroPad ? Buffer.concat([Buffer.from([0x00]), buf]) : buf);
+export const derInteger = (buf: Buffer): Buffer => {
+  let start = 0;
+  while (start < buf.length - 1 && buf[start] === 0x00) {
+    start += 1;
+  }
+  const stripped = buf.length === 0 ? Buffer.from([0x00]) : buf.subarray(start);
+  const needsZeroPad = (stripped[0]! & 0x80) !== 0;
+  return derElement(0x02, needsZeroPad ? Buffer.concat([Buffer.from([0x00]), stripped]) : stripped);
 };
 
 const derBitString = (buf: Buffer): Buffer =>

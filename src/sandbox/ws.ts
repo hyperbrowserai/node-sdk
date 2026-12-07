@@ -1,8 +1,8 @@
-import type { IncomingMessage } from "http";
+import type { Agent as HttpAgent, IncomingMessage } from "http";
 import type https from "node:https";
 import WebSocket from "ws";
 import { HyperbrowserError } from "../error";
-import { createClientNetworkRuntime } from "../tls";
+import { resolveWssAgent } from "../tls";
 import { runtimeBaseUrlSessionId } from "./runtime-path";
 
 export class AsyncEventQueue<T> implements AsyncIterable<T> {
@@ -270,10 +270,10 @@ export const openRuntimeWebSocket = async (
       );
       return;
     }
-    let agent: https.Agent | undefined;
+    let agent: HttpAgent | undefined;
     if (target.url.startsWith("wss:")) {
       try {
-        agent = options.httpsAgent ?? createClientNetworkRuntime().httpsAgent;
+        agent = resolveWssAgent(target.url, options.httpsAgent);
       } catch (error) {
         reject(normalizeWebSocketError(error));
         return;

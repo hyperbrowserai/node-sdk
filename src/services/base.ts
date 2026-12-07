@@ -131,12 +131,11 @@ export class BaseService {
       ) as keyof HeadersInit;
 
       const requestTimeout = init?.timeout ?? this.timeout;
-      const agent =
-        init?.agent ?? (url.protocol === "https:" ? this.getAgentSelector() : undefined);
+      const agent = init?.agent ?? this.getAgentSelector();
 
       response = await fetch(url.toString(), {
         ...init,
-        ...(agent !== undefined ? { agent } : {}),
+        agent,
         timeout: requestTimeout,
         headers: {
           "x-api-key": this.apiKey,

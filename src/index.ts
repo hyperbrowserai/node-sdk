@@ -28,6 +28,7 @@ export type {
   CustomerKeyOptions,
 } from "./customer-key";
 export type {
+  HyperbrowserAgentOption,
   TlsHandshakeCallback,
   TlsHandshakeEvent,
   TlsPolicy,

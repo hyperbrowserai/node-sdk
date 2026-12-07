@@ -450,11 +450,10 @@ export class RuntimeTransport {
       upload?.removeListener("data", uploadProgress);
     };
     try {
-      const agent =
-        init?.agent ?? (target.url.startsWith("https:") ? this.getAgentSelector() : undefined);
+      const agent = init?.agent ?? this.getAgentSelector();
       const response = await fetch(target.url, {
         ...init,
-        ...(agent !== undefined ? { agent } : {}),
+        agent,
         headers,
         signal: controller.signal,
       });

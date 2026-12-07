@@ -5,6 +5,7 @@ import {
   DEFAULT_TLS_POLICY,
   extractTlsHandshakeEvent,
   inspectCertificateDer,
+  isNodeEnvProxyEnabled,
   resolveLogTls,
   resolveTlsPolicy,
   scanServerHelloRecords,
@@ -13,6 +14,7 @@ import {
 } from "../../src/tls";
 import {
   derElement,
+  derInteger,
   derOid,
   derSequence,
   generateEcdsaP256Cert,
@@ -108,7 +110,7 @@ describe("declarative TLS policy resolution", () => {
     ).toThrowError(/X25519MLKEM768.*not supported/i);
   });
 
-  test("accepts IANA and OpenSSL cipher names plus NIST/SEC curve aliases", () => {
+  test("accepts IANA/OpenSSL cipher names, NIST/SEC curve aliases, and aligned cross-version groups", () => {
     const resolved = resolveTlsPolicy(
       {
         "v1.2": [
@@ -116,17 +118,43 @@ describe("declarative TLS policy resolution", () => {
           "ECDHE-RSA-CHACHA20-POLY1305",
           "prime256v1",
         ],
-        "v1.3": ["TLS_AES_256_GCM_SHA384", "secp384r1"],
+        "v1.3": ["TLS_AES_256_GCM_SHA384", "X25519MLKEM768", "secp256r1"],
       },
       { supportsGroup: () => true }
     );
 
     expect(resolved.minVersion).toBe("TLSv1.2");
     expect(resolved.maxVersion).toBe("TLSv1.3");
-    expect(resolved.ecdhCurve).toBe("P-384:P-256");
+    expect(resolved.ecdhCurve).toBe("X25519MLKEM768:P-256");
     expect(resolved.ciphers).toBe(
       "TLS_AES_256_GCM_SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-CHACHA20-POLY1305"
     );
+
+    const cipherOnlyV12WithWildcardV13 = resolveTlsPolicy(
+      {
+        "v1.2": ["ECDHE-ECDSA-AES128-GCM-SHA256"],
+        "v1.3": "*",
+      },
+      { supportsGroup: () => true }
+    );
+    expect(cipherOnlyV12WithWildcardV13.ecdhCurve).toBe("X25519MLKEM768:X25519:P-256:P-384");
+    expect(cipherOnlyV12WithWildcardV13.ciphers).toBe(
+      [...TLS13_DEFAULT_CIPHERS, "ECDHE-ECDSA-AES128-GCM-SHA256"].join(":")
+    );
+  });
+
+  test("fails closed when both v1.2 and v1.3 are enabled with conflicting classical group sets", () => {
+    expect(() =>
+      resolveTlsPolicy({ "v1.2": "*", "v1.3": ["X25519MLKEM768"] }, { supportsGroup: () => true })
+    ).toThrow(/OpenSSL shares ecdhCurve across TLS 1\.2 and TLS 1\.3/i);
+
+    expect(() =>
+      resolveTlsPolicy({ "v1.2": ["P-256"], "v1.3": "*" }, { supportsGroup: () => true })
+    ).toThrow(/OpenSSL shares ecdhCurve across TLS 1\.2 and TLS 1\.3/i);
+
+    expect(() =>
+      resolveTlsPolicy({ "v1.2": ["X25519"], "v1.3": ["P-256"] }, { supportsGroup: () => true })
+    ).toThrow(/OpenSSL shares ecdhCurve across TLS 1\.2 and TLS 1\.3/i);
   });
 
   test("rejects empty policies, malformed JSON, unknown versions, and unsafe or mismatched algorithms", () => {
@@ -164,9 +192,26 @@ describe("declarative TLS policy resolution", () => {
     });
     expect(client).toBeInstanceOf(HyperbrowserClient);
   });
+
+  test("detects Node env-proxy flags accurately via isNodeEnvProxyEnabled", () => {
+    expect(isNodeEnvProxyEnabled({}, [])).toBe(false);
+    expect(isNodeEnvProxyEnabled({ NODE_USE_ENV_PROXY: "0" }, [])).toBe(false);
+    expect(isNodeEnvProxyEnabled({ NODE_USE_ENV_PROXY: "1" }, [])).toBe(true);
+    expect(isNodeEnvProxyEnabled({}, ["--use-env-proxy"])).toBe(true);
+    expect(
+      isNodeEnvProxyEnabled({ NODE_OPTIONS: "--max-old-space-size=4096 --use-env-proxy" }, [])
+    ).toBe(true);
+    expect(isNodeEnvProxyEnabled({ NODE_OPTIONS: "--use-env-proxy-bogus" }, [])).toBe(false);
+  });
 });
 
 describe("TLS certificate & ServerHello telemetry helpers", () => {
+  test("encodes minimal DER integers without illegal leading zero padding", () => {
+    expect(derInteger(Buffer.from([0x00, 0x01]))).toEqual(Buffer.from([0x02, 0x01, 0x01]));
+    expect(derInteger(Buffer.from([0x00, 0x80]))).toEqual(Buffer.from([0x02, 0x02, 0x00, 0x80]));
+    expect(derInteger(Buffer.from([0x00, 0x00]))).toEqual(Buffer.from([0x02, 0x01, 0x00]));
+  });
+
   test("parses classical ECDSA and RSA leaf certificates with mtc_indicated false", () => {
     const ec = generateEcdsaP256Cert();
     const ecInfo = inspectCertificateDer(ec.certDer, { nistCurve: "P-256", bits: 256 });
@@ -181,7 +226,7 @@ describe("TLS certificate & ServerHello telemetry helpers", () => {
     expect(rsaInfo.mtcIndicated).toBe(false);
   });
 
-  test("detects Merkle Tree Certificate extensions and ML-DSA signature OIDs", () => {
+  test("sets mtcIndicated true only for MTC / id-alg-unsigned OIDs and false for standard X.509 ML-DSA", () => {
     const mtcExtension = derSequence(
       derOid("1.3.6.1.4.1.44363.47.1"),
       derElement(0x04, Buffer.from([0x01, 0x02]))
@@ -190,28 +235,41 @@ describe("TLS certificate & ServerHello telemetry helpers", () => {
     const mtcInfo = inspectCertificateDer(certWithMtcExt.certDer);
     expect(mtcInfo.mtcIndicated).toBe(true);
 
-    // Synthetic DER Certificate header with ML-DSA-65 signatureAlgorithm OID (2.16.840.1.101.3.4.3.18)
     const syntheticTbs = derSequence(derElement(0x02, Buffer.from([0x01])));
-    const mldsa65Alg = derSequence(derOid("2.16.840.1.101.3.4.3.18"));
-    const sigBits = derElement(0x03, Buffer.from([0x00, 0xaa]));
-    const mldsaCertDer = derSequence(syntheticTbs, mldsa65Alg, sigBits);
+    const sigBits = derElement(0x03, Buffer.from([0x00]));
+
+    // id-alg-unsigned (1.3.6.1.5.5.7.6.36) -> mtcIndicated: true
+    const unsignedCertDer = derSequence(
+      syntheticTbs,
+      derSequence(derOid("1.3.6.1.5.5.7.6.36")),
+      sigBits
+    );
+    const unsignedInfo = inspectCertificateDer(unsignedCertDer);
+    expect(unsignedInfo.sigAlgName).toBe("id-alg-unsigned");
+    expect(unsignedInfo.mtcIndicated).toBe(true);
+
+    // Standard X.509 ML-DSA-65 (2.16.840.1.101.3.4.3.18) -> sigAlgName: "ML-DSA-65", mtcIndicated: false
+    const mldsaCertDer = derSequence(
+      syntheticTbs,
+      derSequence(derOid("2.16.840.1.101.3.4.3.18")),
+      sigBits
+    );
     const mldsaInfo = inspectCertificateDer(mldsaCertDer);
     expect(mldsaInfo.sigAlgName).toBe("ML-DSA-65");
-    expect(mldsaInfo.mtcIndicated).toBe(true);
+    expect(mldsaInfo.mtcIndicated).toBe(false);
   });
 
-  test("scans ServerHello records across HelloRetryRequest and trust_anchors extension", () => {
+  test("scans ServerHello records across HelloRetryRequest and multi-record split handshakes", () => {
     const hrrRandom = Buffer.from(
       "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c",
       "hex"
     );
     const normalRandom = Buffer.alloc(32, 0x42);
 
-    const buildServerHelloRecord = (
+    const buildServerHelloHandshakeMsg = (
       random: Buffer,
       groupId: number,
-      withKeyExchangeBytes: boolean,
-      withTrustAnchors: boolean
+      withKeyExchangeBytes: boolean
     ): Buffer => {
       const keyShareData = withKeyExchangeBytes
         ? Buffer.from([groupId >> 8, groupId & 0xff, 0x00, 0x02, 0xde, 0xad])
@@ -220,16 +278,15 @@ describe("TLS certificate & ServerHello telemetry helpers", () => {
         Buffer.from([0x00, 0x33, 0x00, keyShareData.length]),
         keyShareData,
       ]);
-      const trustAnchorExt = withTrustAnchors
-        ? Buffer.from([0x00, 0x3d, 0x00, 0x00])
-        : Buffer.alloc(0);
-      const extensions = Buffer.concat([keyShareExt, trustAnchorExt]);
+      // Include extension 0x003d (RFC 9853 rrc) to verify it is ignored and does not affect MTC
+      const rrcExt = Buffer.from([0x00, 0x3d, 0x00, 0x00]);
+      const extensions = Buffer.concat([rrcExt, keyShareExt]);
       const body = Buffer.concat([
-        Buffer.from([0x03, 0x03]), // legacy_version
+        Buffer.from([0x03, 0x03]),
         random,
-        Buffer.from([0x00]), // session_id len 0
-        Buffer.from([0x13, 0x02]), // TLS_AES_256_GCM_SHA384
-        Buffer.from([0x00]), // compression 0
+        Buffer.from([0x00]),
+        Buffer.from([0x13, 0x02]),
+        Buffer.from([0x00]),
         Buffer.from([extensions.length >> 8, extensions.length & 0xff]),
         extensions,
       ]);
@@ -239,27 +296,40 @@ describe("TLS certificate & ServerHello telemetry helpers", () => {
         (body.length >> 8) & 0xff,
         body.length & 0xff,
       ]);
-      const hsMsg = Buffer.concat([hsHeader, body]);
-      const recHeader = Buffer.from([
-        0x16,
-        0x03,
-        0x03,
-        (hsMsg.length >> 8) & 0xff,
-        hsMsg.length & 0xff,
-      ]);
-      return Buffer.concat([recHeader, hsMsg]);
+      return Buffer.concat([hsHeader, body]);
     };
 
-    const hrr = buildServerHelloRecord(hrrRandom, 0x0017, false, false);
-    const partialScan = scanServerHelloRecords(hrr);
+    const wrapTlsHandshakeRecord = (payload: Buffer): Buffer =>
+      Buffer.concat([
+        Buffer.from([0x16, 0x03, 0x03, (payload.length >> 8) & 0xff, payload.length & 0xff]),
+        payload,
+      ]);
+
+    const hrrRecord = wrapTlsHandshakeRecord(
+      buildServerHelloHandshakeMsg(hrrRandom, 0x0017, false)
+    );
+    const partialScan = scanServerHelloRecords(hrrRecord);
     expect(partialScan.done).toBe(false);
     expect(partialScan.keyShareGroup).toBe(0x0017);
 
-    const finalSh = buildServerHelloRecord(normalRandom, 0x11ec, true, true);
-    const fullScan = scanServerHelloRecords(Buffer.concat([hrr, finalSh]));
-    expect(fullScan.done).toBe(true);
-    expect(fullScan.keyShareGroup).toBe(0x11ec);
-    expect(fullScan.trustAnchorsExtension).toBe(true);
+    const finalHsMsg = buildServerHelloHandshakeMsg(normalRandom, 0x11ec, true);
+    const singleRecordFinal = wrapTlsHandshakeRecord(finalHsMsg);
+    const singleRecordScan = scanServerHelloRecords(Buffer.concat([hrrRecord, singleRecordFinal]));
+    expect(singleRecordScan).toEqual({ done: true, keyShareGroup: 0x11ec });
+
+    // Split the exact same ServerHello handshake message across two TLS 0x16 records
+    const splitPoint = 20;
+    const twoRecordFinal = Buffer.concat([
+      wrapTlsHandshakeRecord(finalHsMsg.subarray(0, splitPoint)),
+      wrapTlsHandshakeRecord(finalHsMsg.subarray(splitPoint)),
+    ]);
+    const splitFirstHalfOnly = scanServerHelloRecords(
+      Buffer.concat([hrrRecord, wrapTlsHandshakeRecord(finalHsMsg.subarray(0, splitPoint))])
+    );
+    expect(splitFirstHalfOnly.done).toBe(false);
+
+    const twoRecordScan = scanServerHelloRecords(Buffer.concat([hrrRecord, twoRecordFinal]));
+    expect(twoRecordScan).toEqual(singleRecordScan);
   });
 
   test("extractTlsHandshakeEvent omits unsafe host strings and resolves HYPERBROWSER_LOG_TLS flags", () => {

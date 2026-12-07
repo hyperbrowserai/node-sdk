@@ -1,11 +1,12 @@
-import type { Agent as HttpAgent } from "node:http";
+import type { Agent as HttpAgent, ClientRequest } from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { Duplex } from "node:stream";
 import tls from "node:tls";
-import type { URL } from "node:url";
+import { URL } from "node:url";
 import { HyperbrowserError } from "./error";
 import type {
+  HyperbrowserAgentOption,
   HyperbrowserConfig,
   TlsHandshakeCallback,
   TlsHandshakeEvent,
@@ -121,6 +122,7 @@ const SIG_ALG_OID_NAMES: Readonly<Record<string, string>> = Object.freeze({
   "2.16.840.1.101.3.4.3.23": "SLH-DSA-SHA2-192f",
   "2.16.840.1.101.3.4.3.24": "SLH-DSA-SHA2-256s",
   "2.16.840.1.101.3.4.3.25": "SLH-DSA-SHA2-256f",
+  "1.3.6.1.5.5.7.6.36": "id-alg-unsigned",
   "1.3.6.1.4.1.44363.47.0": "MTC",
   "1.3.6.1.4.1.44363.47.1": "MTC-Proof",
 });
@@ -143,6 +145,28 @@ const EC_CURVE_OID_NAMES: Readonly<Record<string, string>> = Object.freeze({
   "1.3.132.0.34": "P384",
   "1.3.132.0.35": "P521",
 });
+
+const INHERITED_GLOBAL_AGENT_TLS_KEYS = [
+  "ca",
+  "cert",
+  "key",
+  "pfx",
+  "passphrase",
+  "crl",
+  "dhparam",
+  "honorCipherOrder",
+  "rejectUnauthorized",
+  "secureOptions",
+  "sessionIdContext",
+  "checkServerIdentity",
+  "servername",
+  "ALPNProtocols",
+  "clientCertEngine",
+  "sigalgs",
+  "privateKeyIdentifier",
+  "privateKeyEngine",
+  "ticketKeys",
+] as const;
 
 export interface ResolvedTlsPolicy {
   minVersion: "TLSv1.2" | "TLSv1.3";
@@ -190,6 +214,23 @@ export const resolveLogTls = (
   return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 };
 
+export const isNodeEnvProxyEnabled = (
+  env: NodeJS.ProcessEnv = process.env,
+  execArgv: readonly string[] = process.execArgv
+): boolean => {
+  if (env["NODE_USE_ENV_PROXY"] === "1") {
+    return true;
+  }
+  if (execArgv.includes("--use-env-proxy")) {
+    return true;
+  }
+  const nodeOptions = env["NODE_OPTIONS"];
+  if (typeof nodeOptions === "string" && /(?:^|\s)--use-env-proxy(?:\s|$)/.test(nodeOptions)) {
+    return true;
+  }
+  return false;
+};
+
 const deduplicate = (items: readonly string[]): string[] => {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -201,6 +242,23 @@ const deduplicate = (items: readonly string[]): string[] => {
   }
   return out;
 };
+
+const sameStringSet = (left: readonly string[], right: readonly string[]): boolean => {
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  if (leftSet.size !== rightSet.size) {
+    return false;
+  }
+  for (const item of leftSet) {
+    if (!rightSet.has(item)) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const isTls13OnlyGroup = (groupName: string): boolean =>
+  Boolean(KNOWN_GROUPS[groupName.toLowerCase()]?.tls13Only);
 
 type CanonicalTlsVersion = "v1.2" | "v1.3";
 
@@ -382,25 +440,37 @@ export const resolveTlsPolicy = (
     }
   }
 
-  let groups: string[];
-  if (v13.enabled) {
-    if (v13.groups.length > 0) {
-      groups =
-        v12.enabled && v12.groups.length > 0
-          ? deduplicate([...v13.groups, ...v12.groups])
-          : v13.groups;
-    } else {
-      const defaultV13Groups = supportsGroup(PQC_DEFAULT_GROUP)
-        ? [PQC_DEFAULT_GROUP, ...CLASSICAL_SAFE_GROUPS]
-        : [...CLASSICAL_SAFE_GROUPS];
-      groups =
-        v12.enabled && v12.groups.length > 0
-          ? deduplicate([...defaultV13Groups, ...v12.groups])
-          : defaultV13Groups;
+  const v12EffectiveGroups = v12.enabled
+    ? v12.groups.length > 0
+      ? v12.groups
+      : [...CLASSICAL_SAFE_GROUPS]
+    : [];
+
+  const defaultV13Groups = supportsGroup(PQC_DEFAULT_GROUP)
+    ? [PQC_DEFAULT_GROUP, ...CLASSICAL_SAFE_GROUPS]
+    : [...CLASSICAL_SAFE_GROUPS];
+
+  const v13EffectiveGroups = v13.enabled
+    ? v13.groups.length > 0
+      ? v13.groups
+      : defaultV13Groups
+    : [];
+
+  if (v12.enabled && v13.enabled) {
+    const v13ClassicalGroups = v13EffectiveGroups.filter((group) => !isTls13OnlyGroup(group));
+    if (!sameStringSet(v13ClassicalGroups, v12EffectiveGroups)) {
+      throw new HyperbrowserError(
+        `Invalid TLS policy: OpenSSL shares ecdhCurve across TLS 1.2 and TLS 1.3, so conflicting classical group sets between v1.2 ([${v12EffectiveGroups.join(", ")}]) and v1.3 ([${v13ClassicalGroups.join(", ")}]) cannot both be enforced without weakening one version's pin. Disable v1.2 or align the classical groups across v1.2 and v1.3.`
+      );
     }
-  } else {
-    groups = v12.groups.length > 0 ? v12.groups : [...CLASSICAL_SAFE_GROUPS];
   }
+
+  const groups =
+    v13.enabled && v12.enabled
+      ? deduplicate([...v13EffectiveGroups, ...v12EffectiveGroups])
+      : v13.enabled
+        ? v13EffectiveGroups
+        : v12EffectiveGroups;
 
   const effectiveV13Ciphers = v13.enabled
     ? v13.ciphers.length > 0
@@ -515,14 +585,16 @@ const decodeDerOid = (buf: Buffer, start: number, end: number): string | null =>
   return arcs.join(".");
 };
 
-const isMtcOrPqcCertOid = (oid: string): boolean =>
+/**
+ * Only actual Merkle Tree Certificate / signatureless OIDs (`1.3.6.1.4.1.44363.47.*`,
+ * `id-alg-unsigned` `1.3.6.1.5.5.7.6.36`, or PLANTS MTC `1.3.6.1.5.5.7.1.36`) set
+ * `mtc_indicated: true`. Standard X.509 ML-DSA / SLH-DSA OIDs report `cert_sig_alg`
+ * without setting `mtc_indicated`.
+ */
+const isMtcCertOid = (oid: string): boolean =>
   oid.startsWith("1.3.6.1.4.1.44363.47.") ||
-  oid === "1.3.6.1.5.5.7.1.36" ||
-  oid.startsWith("2.16.840.1.101.3.4.3.17") ||
-  oid.startsWith("2.16.840.1.101.3.4.3.18") ||
-  oid.startsWith("2.16.840.1.101.3.4.3.19") ||
-  oid.startsWith("2.16.840.1.101.3.4.3.2") ||
-  oid.startsWith("2.16.840.1.101.3.4.3.3");
+  oid === "1.3.6.1.5.5.7.6.36" ||
+  oid === "1.3.6.1.5.5.7.1.36";
 
 export interface InspectedCertificateDer {
   sigAlgOid: string | null;
@@ -647,9 +719,9 @@ export const inspectCertificateDer = (
   }
 
   const mtcIndicated =
-    (sigAlgOid !== null && isMtcOrPqcCertOid(sigAlgOid)) ||
-    (pubKeyOid !== null && isMtcOrPqcCertOid(pubKeyOid)) ||
-    extensionOids.some(isMtcOrPqcCertOid);
+    (sigAlgOid !== null && isMtcCertOid(sigAlgOid)) ||
+    (pubKeyOid !== null && isMtcCertOid(pubKeyOid)) ||
+    extensionOids.some(isMtcCertOid);
 
   return {
     sigAlgOid,
@@ -685,22 +757,21 @@ const sanitizeTelemetryHost = (rawHost: unknown): string | undefined => {
   return trimmed;
 };
 
-interface ServerHelloScanResult {
+export interface ServerHelloScanResult {
   done: boolean;
   keyShareGroup?: number;
-  trustAnchorsExtension?: boolean;
 }
 
 /**
  * Scans plaintext TLS handshake records from the peer for `ServerHello`
- * (`key_share` extension `0x0033` and `trust_anchors` extension `0x003d`).
- * Handles RFC 8446 `HelloRetryRequest` by recording its group tentatively and
- * continuing until the final `ServerHello` arrives.
+ * (`key_share` extension `0x0033`), reassembling handshake messages split
+ * across multiple `0x16` TLS records and handling RFC 8446 `HelloRetryRequest`.
  */
 export const scanServerHelloRecords = (buf: Buffer): ServerHelloScanResult => {
   let offset = 0;
   let tentativeGroup: number | undefined;
-  let trustAnchorsExtension = false;
+  const handshakeFragments: Buffer[] = [];
+  let hsParsedOffset = 0;
 
   while (offset + 5 <= buf.length) {
     const contentType = buf[offset]!;
@@ -710,67 +781,71 @@ export const scanServerHelloRecords = (buf: Buffer): ServerHelloScanResult => {
       return {
         done: false,
         keyShareGroup: tentativeGroup,
-        trustAnchorsExtension,
       };
     }
 
     if (contentType === 0x16) {
-      let hsOffset = offset + 5;
-      while (hsOffset + 4 <= recordEnd) {
-        const hsType = buf[hsOffset]!;
-        const hsLength =
-          (buf[hsOffset + 1]! << 16) | (buf[hsOffset + 2]! << 8) | buf[hsOffset + 3]!;
-        const hsBodyStart = hsOffset + 4;
-        const hsEnd = hsBodyStart + hsLength;
-        if (hsEnd > recordEnd) {
-          break;
-        }
-        if (hsType === 0x02 && hsLength >= 38) {
-          const randomSlice = buf.subarray(hsBodyStart + 2, hsBodyStart + 34);
-          const isHelloRetryRequest = randomSlice.equals(HELLO_RETRY_REQUEST_RANDOM);
-          let cursor = hsBodyStart + 34;
-          if (cursor < hsEnd) {
-            const sessionIdLength = buf[cursor]!;
-            cursor += 1 + sessionIdLength + 2 + 1;
-            if (cursor + 2 <= hsEnd) {
-              const extTotalLen = buf.readUInt16BE(cursor);
-              cursor += 2;
-              const extEnd = Math.min(hsEnd, cursor + extTotalLen);
-              let foundGroup: number | undefined;
-              while (cursor + 4 <= extEnd) {
-                const extType = buf.readUInt16BE(cursor);
-                const extLen = buf.readUInt16BE(cursor + 2);
-                cursor += 4;
-                if (cursor + extLen > extEnd) {
-                  break;
+      if (recordLength > 0) {
+        handshakeFragments.push(buf.subarray(offset + 5, recordEnd));
+        const handshakeStream =
+          handshakeFragments.length === 1
+            ? handshakeFragments[0]!
+            : Buffer.concat(handshakeFragments);
+
+        while (hsParsedOffset + 4 <= handshakeStream.length) {
+          const hsType = handshakeStream[hsParsedOffset]!;
+          const hsLength =
+            (handshakeStream[hsParsedOffset + 1]! << 16) |
+            (handshakeStream[hsParsedOffset + 2]! << 8) |
+            handshakeStream[hsParsedOffset + 3]!;
+          const hsBodyStart = hsParsedOffset + 4;
+          const hsEnd = hsBodyStart + hsLength;
+          if (hsEnd > handshakeStream.length) {
+            break;
+          }
+          if (hsType === 0x02 && hsLength >= 38) {
+            const randomSlice = handshakeStream.subarray(hsBodyStart + 2, hsBodyStart + 34);
+            const isHelloRetryRequest = randomSlice.equals(HELLO_RETRY_REQUEST_RANDOM);
+            let cursor = hsBodyStart + 34;
+            if (cursor < hsEnd) {
+              const sessionIdLength = handshakeStream[cursor]!;
+              cursor += 1 + sessionIdLength + 2 + 1;
+              if (cursor + 2 <= hsEnd) {
+                const extTotalLen = handshakeStream.readUInt16BE(cursor);
+                cursor += 2;
+                const extEnd = Math.min(hsEnd, cursor + extTotalLen);
+                let foundGroup: number | undefined;
+                while (cursor + 4 <= extEnd) {
+                  const extType = handshakeStream.readUInt16BE(cursor);
+                  const extLen = handshakeStream.readUInt16BE(cursor + 2);
+                  cursor += 4;
+                  if (cursor + extLen > extEnd) {
+                    break;
+                  }
+                  if (extType === 0x0033 && extLen >= 2) {
+                    foundGroup = handshakeStream.readUInt16BE(cursor);
+                  }
+                  cursor += extLen;
                 }
-                if (extType === 0x0033 && extLen >= 2) {
-                  foundGroup = buf.readUInt16BE(cursor);
-                } else if (extType === 0x003d) {
-                  trustAnchorsExtension = true;
+                if (foundGroup !== undefined) {
+                  tentativeGroup = foundGroup;
                 }
-                cursor += extLen;
-              }
-              if (foundGroup !== undefined) {
-                tentativeGroup = foundGroup;
               }
             }
+            if (!isHelloRetryRequest) {
+              return {
+                done: true,
+                keyShareGroup: tentativeGroup,
+              };
+            }
           }
-          if (!isHelloRetryRequest) {
-            return {
-              done: true,
-              keyShareGroup: tentativeGroup,
-              trustAnchorsExtension,
-            };
-          }
+          hsParsedOffset = hsEnd;
         }
-        hsOffset = hsEnd;
       }
     } else if (contentType !== 0x14) {
       return {
         done: true,
         keyShareGroup: tentativeGroup,
-        trustAnchorsExtension,
       };
     }
 
@@ -780,7 +855,6 @@ export const scanServerHelloRecords = (buf: Buffer): ServerHelloScanResult => {
   return {
     done: false,
     keyShareGroup: tentativeGroup,
-    trustAnchorsExtension,
   };
 };
 
@@ -788,7 +862,6 @@ export interface ExtractHandshakeContext {
   host?: string;
   port?: number;
   serverHelloGroup?: number;
-  serverHelloTrustAnchors?: boolean;
 }
 
 export const extractTlsHandshakeEvent = (
@@ -822,7 +895,7 @@ export const extractTlsHandshakeEvent = (
 
   let certSigAlg: string | null = null;
   let certKeyAlg: string | null = null;
-  let mtcIndicated = Boolean(context.serverHelloTrustAnchors);
+  let mtcIndicated = false;
 
   if (peerCert && Object.keys(peerCert).length > 0) {
     if (Buffer.isBuffer(peerCert.raw) && peerCert.raw.length > 0) {
@@ -838,7 +911,7 @@ export const extractTlsHandshakeEvent = (
     }
     if (!certSigAlg && typeof peerCert.sigalg === "string" && peerCert.sigalg.length > 0) {
       certSigAlg = peerCert.sigalg;
-      if (/ml-?dsa|slh-?dsa|mtc|merkle/i.test(peerCert.sigalg)) {
+      if (/mtc|merkle|id-alg-unsigned/i.test(peerCert.sigalg)) {
         mtcIndicated = true;
       }
     }
@@ -872,12 +945,35 @@ export const extractTlsHandshakeEvent = (
   };
 };
 
+const emitHandshakeTelemetry = (
+  tlsSocket: tls.TLSSocket,
+  context: ExtractHandshakeContext,
+  logTls: boolean,
+  onTlsHandshake?: TlsHandshakeCallback
+): void => {
+  const event = extractTlsHandshakeEvent(tlsSocket, context);
+  if (logTls) {
+    console.log(JSON.stringify(event));
+  }
+  if (onTlsHandshake) {
+    try {
+      const result = onTlsHandshake(event);
+      Promise.resolve(result).catch(() => {
+        // Never trigger unhandled rejections from telemetry callbacks.
+      });
+    } catch {
+      // Never fail in-flight SDK requests due to telemetry listener errors.
+    }
+  }
+};
+
 export interface CreateTlsAgentOptions {
   policy?: ResolvedTlsPolicy;
   logTls?: boolean;
   onTlsHandshake?: TlsHandshakeCallback;
   ca?: tls.SecureContextOptions["ca"];
   keepAlive?: boolean;
+  customAgent?: HyperbrowserAgentOption;
 }
 
 const hasBuiltInAgentProxy = (agent: https.Agent): boolean =>
@@ -886,6 +982,23 @@ const hasBuiltInAgentProxy = (agent: https.Agent): boolean =>
       sym.description === "kProxyConfig" &&
       Boolean((agent as unknown as Record<symbol, unknown>)[sym])
   );
+
+const isStandardHttpsGlobalAgent = (agent: unknown): agent is https.Agent =>
+  Boolean(agent && typeof agent === "object" && (agent as object).constructor === https.Agent);
+
+const extractGlobalAgentTlsDefaults = (): Record<string, unknown> => {
+  if (!isStandardHttpsGlobalAgent(https.globalAgent)) {
+    return {};
+  }
+  const source = (https.globalAgent.options ?? {}) as Record<string, unknown>;
+  const inherited: Record<string, unknown> = {};
+  for (const key of INHERITED_GLOBAL_AGENT_TLS_KEYS) {
+    if (source[key] !== undefined) {
+      inherited[key] = source[key];
+    }
+  }
+  return inherited;
+};
 
 type BaseCreateConnection = (
   options: tls.ConnectionOptions,
@@ -902,35 +1015,56 @@ const callSuperCreateConnection = (
   ).createConnection.call(agent, options, callback);
 
 export class HyperbrowserTlsAgent extends https.Agent {
-  private readonly logTls: boolean;
-  private readonly onTlsHandshake?: TlsHandshakeCallback;
+  public readonly logTls: boolean;
+  public readonly onTlsHandshake?: TlsHandshakeCallback;
   public readonly resolvedPolicy: ResolvedTlsPolicy;
+  public readonly customAgent?: HyperbrowserAgentOption;
 
   constructor(options: CreateTlsAgentOptions = {}) {
     const policy = options.policy ?? resolveTlsPolicy();
+    const inheritedTls = extractGlobalAgentTlsDefaults();
+    const envProxyOptions: Record<string, unknown> = isNodeEnvProxyEnabled()
+      ? { proxyEnv: process.env }
+      : {};
+
     super({
+      ...inheritedTls,
+      ...envProxyOptions,
       keepAlive: options.keepAlive ?? true,
       minVersion: policy.minVersion,
       maxVersion: policy.maxVersion,
       ciphers: policy.ciphers,
       ecdhCurve: policy.ecdhCurve,
       ...(options.ca !== undefined ? { ca: options.ca } : {}),
-    });
+    } as https.AgentOptions);
+
     this.resolvedPolicy = policy;
     this.logTls = Boolean(options.logTls);
     this.onTlsHandshake = options.onTlsHandshake;
+    this.customAgent = options.customAgent;
   }
 
   createConnection(
     options: tls.ConnectionOptions,
     callback?: (err: Error | null, stream: net.Socket) => void
   ): net.Socket {
-    const telemetryEnabled = this.logTls || Boolean(this.onTlsHandshake);
-    if (!telemetryEnabled) {
-      return callSuperCreateConnection(this, options, callback);
+    // Pick up any corporate CA / mTLS options added to https.globalAgent.options after construction.
+    const lateGlobalDefaults = extractGlobalAgentTlsDefaults();
+    let effectiveOptions: tls.ConnectionOptions = options;
+    if (Object.keys(lateGlobalDefaults).length > 0) {
+      const merged: Record<string, unknown> = {
+        ...lateGlobalDefaults,
+        ...(options as Record<string, unknown>),
+      };
+      effectiveOptions = merged as tls.ConnectionOptions;
     }
 
-    const rawOpts = (options ?? {}) as tls.ConnectionOptions & {
+    const telemetryEnabled = this.logTls || Boolean(this.onTlsHandshake);
+    if (!telemetryEnabled) {
+      return callSuperCreateConnection(this, effectiveOptions, callback);
+    }
+
+    const rawOpts = (effectiveOptions ?? {}) as tls.ConnectionOptions & {
       host?: string;
       hostname?: string;
       port?: number | string;
@@ -947,13 +1081,16 @@ export class HyperbrowserTlsAgent extends https.Agent {
     const numericPort = rawOpts.port !== undefined ? Number(rawOpts.port) : undefined;
 
     if (rawOpts.socket || hasBuiltInAgentProxy(this)) {
-      const tlsSocket = callSuperCreateConnection(this, options, callback) as tls.TLSSocket;
+      const tlsSocket = callSuperCreateConnection(
+        this,
+        effectiveOptions,
+        callback
+      ) as tls.TLSSocket;
       this.attachHandshakeTelemetry(tlsSocket, () => ({ host, port: numericPort }));
       return tlsSocket;
     }
 
     let serverHelloGroup: number | undefined;
-    let serverHelloTrustAnchors = false;
     let inspectBuffer: Buffer = Buffer.alloc(0);
     let inspectDone = false;
 
@@ -983,8 +1120,10 @@ export class HyperbrowserTlsAgent extends https.Agent {
         tcp.end(cb);
       },
       destroy(err, cb) {
-        tcp.destroy(err ?? undefined);
-        cb(null);
+        if (!tcp.destroyed) {
+          tcp.destroy();
+        }
+        cb(err);
       },
     });
 
@@ -994,9 +1133,6 @@ export class HyperbrowserTlsAgent extends https.Agent {
         const scan = scanServerHelloRecords(inspectBuffer);
         if (scan.keyShareGroup !== undefined) {
           serverHelloGroup = scan.keyShareGroup;
-        }
-        if (scan.trustAnchorsExtension) {
-          serverHelloTrustAnchors = true;
         }
         if (scan.done || inspectBuffer.length >= MAX_SERVER_HELLO_INSPECT_BYTES) {
           inspectDone = true;
@@ -1011,7 +1147,9 @@ export class HyperbrowserTlsAgent extends https.Agent {
       duplex.push(null);
     });
     tcp.on("error", (err) => {
-      duplex.destroy(err);
+      if (!duplex.destroyed) {
+        duplex.destroy(err);
+      }
     });
     tcp.on("close", () => {
       if (!duplex.destroyed) {
@@ -1061,7 +1199,6 @@ export class HyperbrowserTlsAgent extends https.Agent {
         host,
         port: numericPort,
         serverHelloGroup,
-        serverHelloTrustAnchors,
       };
     });
 
@@ -1076,20 +1213,96 @@ export class HyperbrowserTlsAgent extends https.Agent {
       return;
     }
     tlsSocket.once("secureConnect", () => {
-      const event = extractTlsHandshakeEvent(tlsSocket, getContext());
-      if (this.logTls) {
-        console.log(JSON.stringify(event));
-      }
-      if (this.onTlsHandshake) {
-        try {
-          this.onTlsHandshake(event);
-        } catch {
-          // Never fail in-flight SDK requests due to telemetry listener errors.
-        }
-      }
+      emitHandshakeTelemetry(tlsSocket, getContext(), this.logTls, this.onTlsHandshake);
     });
   }
 }
+
+const attachRequestSocketTelemetry = (
+  req: ClientRequest,
+  reqOptions: Record<string, unknown>,
+  loggedSockets: WeakSet<object>,
+  logTls: boolean,
+  onTlsHandshake?: TlsHandshakeCallback
+): void => {
+  if (!logTls && !onTlsHandshake) {
+    return;
+  }
+  const host = sanitizeTelemetryHost(
+    reqOptions["servername"] || reqOptions["hostname"] || reqOptions["host"]
+  );
+  const rawPort = reqOptions["port"];
+  const port = rawPort !== undefined ? Number(rawPort) : undefined;
+
+  req.once("socket", (socket: net.Socket) => {
+    const tlsSocket = socket as tls.TLSSocket & { secureConnecting?: boolean };
+    if (loggedSockets.has(tlsSocket)) {
+      return;
+    }
+    // Skip sockets that already completed their TLS handshake on an earlier pooled request.
+    if (tlsSocket.encrypted && tlsSocket.secureConnecting === false) {
+      loggedSockets.add(tlsSocket);
+      return;
+    }
+    if (typeof tlsSocket.once === "function") {
+      tlsSocket.once("secureConnect", () => {
+        if (loggedSockets.has(tlsSocket)) {
+          return;
+        }
+        loggedSockets.add(tlsSocket);
+        emitHandshakeTelemetry(tlsSocket, { host, port }, logTls, onTlsHandshake);
+      });
+    }
+  });
+};
+
+const wrapDelegateHttpsAgent = (
+  delegate: HttpAgent,
+  sourceAgent: HyperbrowserTlsAgent,
+  cache: WeakMap<HttpAgent, HttpAgent>,
+  loggedSockets: WeakSet<object>
+): HttpAgent => {
+  const existing = cache.get(delegate);
+  if (existing) {
+    return existing;
+  }
+
+  const policy = sourceAgent.resolvedPolicy;
+  const wrapped = new Proxy(delegate, {
+    get(target, prop) {
+      if (prop === "addRequest") {
+        return (req: ClientRequest, options: unknown, ...rest: unknown[]) => {
+          let mergedOptions = options;
+          if (typeof options === "object" && options !== null) {
+            mergedOptions = Object.assign(Object.create(Object.getPrototypeOf(options)), options, {
+              minVersion: policy.minVersion,
+              maxVersion: policy.maxVersion,
+              ciphers: policy.ciphers,
+              ecdhCurve: policy.ecdhCurve,
+            });
+            attachRequestSocketTelemetry(
+              req,
+              mergedOptions as Record<string, unknown>,
+              loggedSockets,
+              sourceAgent.logTls,
+              sourceAgent.onTlsHandshake
+            );
+          }
+          return (
+            target as unknown as {
+              addRequest: (r: ClientRequest, o: unknown, ...extra: unknown[]) => unknown;
+            }
+          ).addRequest(req, mergedOptions, ...rest);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  cache.set(delegate, wrapped);
+  return wrapped;
+};
 
 export type FetchAgentSelector = (parsedUrl: URL) => HttpAgent | undefined;
 
@@ -1097,7 +1310,64 @@ export const createTlsAgent = (options: CreateTlsAgentOptions = {}): Hyperbrowse
   new HyperbrowserTlsAgent(options);
 
 export const createAgentSelector = (httpsAgent: https.Agent): FetchAgentSelector => {
-  return (parsedUrl: URL) => (parsedUrl.protocol === "https:" ? httpsAgent : undefined);
+  if (!(httpsAgent instanceof HyperbrowserTlsAgent)) {
+    return (parsedUrl: URL) => (parsedUrl.protocol === "https:" ? httpsAgent : undefined);
+  }
+
+  const delegateCache = new WeakMap<HttpAgent, HttpAgent>();
+  const loggedSockets = new WeakSet<object>();
+
+  const selectForHttps = (parsedUrl: URL): HttpAgent | undefined => {
+    if (httpsAgent.customAgent !== undefined) {
+      const resolved =
+        typeof httpsAgent.customAgent === "function"
+          ? httpsAgent.customAgent(parsedUrl)
+          : httpsAgent.customAgent;
+      if (!resolved) {
+        return undefined;
+      }
+      return resolved instanceof HyperbrowserTlsAgent
+        ? resolved
+        : wrapDelegateHttpsAgent(resolved, httpsAgent, delegateCache, loggedSockets);
+    }
+
+    const currentGlobal = https.globalAgent as unknown as HttpAgent | undefined;
+    if (
+      currentGlobal &&
+      !isStandardHttpsGlobalAgent(currentGlobal) &&
+      !(currentGlobal instanceof HyperbrowserTlsAgent)
+    ) {
+      return wrapDelegateHttpsAgent(currentGlobal, httpsAgent, delegateCache, loggedSockets);
+    }
+
+    return httpsAgent;
+  };
+
+  return (parsedUrl: URL) => {
+    if (parsedUrl.protocol === "https:") {
+      return selectForHttps(parsedUrl);
+    }
+    if (httpsAgent.customAgent !== undefined) {
+      const resolved =
+        typeof httpsAgent.customAgent === "function"
+          ? httpsAgent.customAgent(parsedUrl)
+          : httpsAgent.customAgent;
+      if (resolved && (resolved as { protocol?: string }).protocol !== "https:") {
+        return resolved;
+      }
+    }
+    return undefined;
+  };
+};
+
+export const resolveWssAgent = (
+  targetUrl: string,
+  httpsAgent?: https.Agent
+): HttpAgent | undefined => {
+  const effectiveAgent = httpsAgent ?? createClientNetworkRuntime().httpsAgent;
+  const parsed = new URL(targetUrl);
+  parsed.protocol = "https:";
+  return createAgentSelector(effectiveAgent)(parsed);
 };
 
 export interface ClientNetworkRuntime {
@@ -1106,7 +1376,7 @@ export interface ClientNetworkRuntime {
 }
 
 export const createClientNetworkRuntime = (
-  config: Pick<HyperbrowserConfig, "tlsPolicy" | "logTls" | "onTlsHandshake"> = {}
+  config: Pick<HyperbrowserConfig, "tlsPolicy" | "logTls" | "onTlsHandshake" | "agent"> = {}
 ): ClientNetworkRuntime => {
   const policy = resolveTlsPolicy(config.tlsPolicy);
   const logTls = resolveLogTls(config.logTls);
@@ -1114,6 +1384,7 @@ export const createClientNetworkRuntime = (
     policy,
     logTls,
     onTlsHandshake: config.onTlsHandshake,
+    customAgent: config.agent,
   });
   return {
     httpsAgent,

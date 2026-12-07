@@ -49,15 +49,13 @@ const uploadOnce = async (
   resetTimer();
 
   try {
-    const effectiveAgent =
-      agent ??
-      (upload.url.startsWith("https:") ? createClientNetworkRuntime().agentSelector : undefined);
+    const effectiveAgent = agent ?? createClientNetworkRuntime().agentSelector;
     const response = await fetch(upload.url, {
       method,
       headers,
       body: size === 0 ? undefined : body,
       signal: controller.signal,
-      ...(effectiveAgent !== undefined ? { agent: effectiveAgent } : {}),
+      agent: effectiveAgent,
     });
     resetTimer();
     const text = await response.text();

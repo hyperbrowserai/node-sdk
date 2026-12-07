@@ -1,4 +1,5 @@
 export {
+  HyperbrowserAgentOption,
   HyperbrowserConfig,
   TlsHandshakeCallback,
   TlsHandshakeEvent,

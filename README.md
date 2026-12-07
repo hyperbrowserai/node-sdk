@@ -5,9 +5,10 @@ Checkout the full documentation [here](https://hyperbrowser.ai/docs)
 ## Installation
 
 Node.js `>=20.20.2` is supported. Node.js `>=22.20.0` (22.x) or `>=24.5.0`
-(bundled with OpenSSL 3.5+) is recommended so the SDK automatically negotiates
-hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768`) first under the
-default TLS policy.
+(bundled with OpenSSL 3.5+) is recommended: under the default TLS policy, the
+SDK offers hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768`) first and
+negotiates it when the peer selects it, falling back cleanly to classical groups
+(`X25519:P-256:P-384`) on Node 20 / OpenSSL 3.0 or classical-only peers.
 
 Hyperbrowser can be installed via npm by running:
 

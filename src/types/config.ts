@@ -1,3 +1,6 @@
+import type { Agent as HttpAgent } from "node:http";
+import type { URL } from "node:url";
+
 export type TlsVersionPolicyValue = "*" | readonly string[] | null;
 
 export interface TlsPolicy {
@@ -26,7 +29,9 @@ export interface TlsHandshakeEvent {
   mtc_indicated: boolean;
 }
 
-export type TlsHandshakeCallback = (event: TlsHandshakeEvent) => void;
+export type TlsHandshakeCallback = (event: TlsHandshakeEvent) => unknown;
+
+export type HyperbrowserAgentOption = HttpAgent | ((parsedUrl: URL) => HttpAgent | undefined);
 
 export interface HyperbrowserConfig {
   apiKey?: string;
@@ -36,4 +41,5 @@ export interface HyperbrowserConfig {
   tlsPolicy?: TlsPolicyInput;
   logTls?: boolean;
   onTlsHandshake?: TlsHandshakeCallback;
+  agent?: HyperbrowserAgentOption;
 }
