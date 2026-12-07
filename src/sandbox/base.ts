@@ -1,8 +1,10 @@
+import type https from "node:https";
 import { Readable } from "stream";
 import { StringDecoder } from "string_decoder";
 import fetch, { RequestInit, Response } from "node-fetch";
 import { errorRequestPath, HyperbrowserError, networkErrorMessage } from "../error";
 import { isRetryableNetworkError, RETRYABLE_STATUS_CODES } from "../retry";
+import { createAgentSelector, createClientNetworkRuntime, FetchAgentSelector } from "../tls";
 import { resolveRuntimeTransportTarget } from "./ws";
 
 export interface RuntimeConnection {
@@ -47,12 +49,18 @@ const isEventStream = (response: Response): boolean =>
 
 export class RuntimeTransport {
   private readonly responseCleanup = new WeakMap<Response, () => void>();
+  private resolvedAgentSelector?: FetchAgentSelector;
 
   private closeResponse(response: Response): void {
     this.responseCleanup.get(response)?.();
   }
 
-  private failure(error: unknown, path: string, init?: RequestInit, response?: Response): HyperbrowserError {
+  private failure(
+    error: unknown,
+    path: string,
+    init?: RequestInit,
+    response?: Response
+  ): HyperbrowserError {
     if (error instanceof HyperbrowserError) {
       return new HyperbrowserError(error.message.replace(/^\[Hyperbrowser\]: /, ""), {
         statusCode: error.statusCode ?? response?.status,
@@ -67,25 +75,34 @@ export class RuntimeTransport {
       });
     }
     const canceled = init?.signal?.aborted;
-    return new HyperbrowserError(
-      networkErrorMessage(error, "Runtime request failed"),
-      {
-        code: canceled ? "request_aborted" : undefined,
-        statusCode: response?.status,
-        requestId: response ? getRequestId(response) : undefined,
-        service: "runtime",
-        retryable: !canceled && isRetryableNetworkError(error),
-        method: init?.method ?? "GET",
-        path: errorRequestPath(path),
-        cause: error,
-      }
-    );
+    return new HyperbrowserError(networkErrorMessage(error, "Runtime request failed"), {
+      code: canceled ? "request_aborted" : undefined,
+      statusCode: response?.status,
+      requestId: response ? getRequestId(response) : undefined,
+      service: "runtime",
+      retryable: !canceled && isRetryableNetworkError(error),
+      method: init?.method ?? "GET",
+      path: errorRequestPath(path),
+      cause: error,
+    });
   }
   constructor(
     private readonly resolveConnection: (forceRefresh?: boolean) => Promise<RuntimeConnection>,
     private readonly timeout: number = 30000,
-    private readonly runtimeProxyOverride?: string
-  ) {}
+    private readonly runtimeProxyOverride?: string,
+    httpsAgent?: https.Agent
+  ) {
+    if (httpsAgent) {
+      this.resolvedAgentSelector = createAgentSelector(httpsAgent);
+    }
+  }
+
+  private getAgentSelector(): FetchAgentSelector {
+    if (!this.resolvedAgentSelector) {
+      this.resolvedAgentSelector = createClientNetworkRuntime().agentSelector;
+    }
+    return this.resolvedAgentSelector;
+  }
 
   async requestJSON<T>(path: string, init?: RequestInit, params?: RuntimeParams): Promise<T> {
     const response = await this.fetchWithAuth(path, init, params);
@@ -206,8 +223,15 @@ export class RuntimeTransport {
       throw new HyperbrowserError(
         "Receiver does not support streaming command start; update the receiver. " +
           "The command may have started; do not retry it automatically.",
-        { code: "streaming_not_supported", service: "runtime", retryable: false,
-          method, path: errorRequestPath(path), requestId: getRequestId(response), statusCode: response.status }
+        {
+          code: "streaming_not_supported",
+          service: "runtime",
+          retryable: false,
+          method,
+          path: errorRequestPath(path),
+          requestId: getRequestId(response),
+          statusCode: response.status,
+        }
       );
     }
     const body = response.body;
@@ -221,9 +245,14 @@ export class RuntimeTransport {
       this.closeResponse(response);
     };
     const parsed = this.parseSSE(body, idleTimeoutMs, () => closed, close, init.signal);
-    const failure = (error: unknown) => this.failure(error, path, { method, signal: init.signal }, response);
+    const failure = (error: unknown) =>
+      this.failure(error, path, { method, signal: init.signal }, response);
     const events = (async function* () {
-      try { yield* parsed; } catch (error) { throw failure(error); }
+      try {
+        yield* parsed;
+      } catch (error) {
+        throw failure(error);
+      }
     })();
     return { events, close };
   }
@@ -421,7 +450,14 @@ export class RuntimeTransport {
       upload?.removeListener("data", uploadProgress);
     };
     try {
-      const response = await fetch(target.url, { ...init, headers, signal: controller.signal });
+      const agent =
+        init?.agent ?? (target.url.startsWith("https:") ? this.getAgentSelector() : undefined);
+      const response = await fetch(target.url, {
+        ...init,
+        ...(agent !== undefined ? { agent } : {}),
+        headers,
+        signal: controller.signal,
+      });
       clearTimeout(timer);
       upload?.removeListener("data", uploadProgress);
       // Header and body budgets are separate. Streams use a read-idle budget.
@@ -448,7 +484,11 @@ export class RuntimeTransport {
     }
   }
 
-  private async assertResponse(response: Response, path: string, init?: RequestInit): Promise<Response> {
+  private async assertResponse(
+    response: Response,
+    path: string,
+    init?: RequestInit
+  ): Promise<Response> {
     if (response.ok) {
       return response;
     }

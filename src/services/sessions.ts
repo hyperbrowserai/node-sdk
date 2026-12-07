@@ -1,3 +1,4 @@
+import type https from "node:https";
 import { promises as fs, constants as fsConstants, Stats, createReadStream, ReadStream } from "fs";
 import * as path from "path";
 import FormData from "form-data";
@@ -70,11 +71,11 @@ export class SessionsService extends BaseService {
   public readonly webmcp: WebMCPService;
   public readonly credentials: CredentialsService;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number) {
-    super(apiKey, baseUrl, timeout);
-    this.eventLogs = new SessionEventLogsService(apiKey, baseUrl, timeout);
-    this.webmcp = new WebMCPService(apiKey, baseUrl, timeout);
-    this.credentials = new CredentialsService(apiKey, baseUrl, timeout);
+  constructor(apiKey: string, baseUrl: string, timeout: number, httpsAgent?: https.Agent) {
+    super(apiKey, baseUrl, timeout, httpsAgent);
+    this.eventLogs = new SessionEventLogsService(apiKey, baseUrl, timeout, httpsAgent);
+    this.webmcp = new WebMCPService(apiKey, baseUrl, timeout, httpsAgent);
+    this.credentials = new CredentialsService(apiKey, baseUrl, timeout, httpsAgent);
   }
 
   /**
@@ -290,10 +291,7 @@ export class SessionsService extends BaseService {
       controller.abort();
       rejectStreamError?.(streamError);
     };
-    const buildBody = (
-      file: NodeJS.ReadableStream | Buffer,
-      filename: string
-    ): RequestInit => {
+    const buildBody = (file: NodeJS.ReadableStream | Buffer, filename: string): RequestInit => {
       const formData = new FormData();
       formData.on("error", onStreamError);
       if (!Buffer.isBuffer(file)) {

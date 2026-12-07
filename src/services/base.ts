@@ -1,3 +1,4 @@
+import type https from "node:https";
 import fetch, { HeadersInit, RequestInit, Response } from "node-fetch";
 import {
   errorRequestPath,
@@ -12,6 +13,7 @@ import {
   retryDelay,
   shouldRetryGet,
 } from "../retry";
+import { createAgentSelector, createClientNetworkRuntime, FetchAgentSelector } from "../tls";
 
 const getRequestId = (response: Response): string | undefined => {
   return response.headers.get("x-request-id") || response.headers.get("request-id") || undefined;
@@ -53,11 +55,25 @@ const errorMessageContext = (errorData: {
 };
 
 export class BaseService {
+  private resolvedAgentSelector?: FetchAgentSelector;
+
   constructor(
     protected readonly apiKey: string,
     protected readonly baseUrl: string,
-    protected readonly timeout: number = 30000
-  ) {}
+    protected readonly timeout: number = 30000,
+    protected readonly httpsAgent?: https.Agent
+  ) {
+    if (httpsAgent) {
+      this.resolvedAgentSelector = createAgentSelector(httpsAgent);
+    }
+  }
+
+  protected getAgentSelector(): FetchAgentSelector {
+    if (!this.resolvedAgentSelector) {
+      this.resolvedAgentSelector = createClientNetworkRuntime().agentSelector;
+    }
+    return this.resolvedAgentSelector;
+  }
 
   /** Transient GET failures (429/502/503/504, network errors) retry up to three attempts. */
   protected async request<T>(
@@ -115,9 +131,12 @@ export class BaseService {
       ) as keyof HeadersInit;
 
       const requestTimeout = init?.timeout ?? this.timeout;
+      const agent =
+        init?.agent ?? (url.protocol === "https:" ? this.getAgentSelector() : undefined);
 
       response = await fetch(url.toString(), {
         ...init,
+        ...(agent !== undefined ? { agent } : {}),
         timeout: requestTimeout,
         headers: {
           "x-api-key": this.apiKey,
@@ -201,19 +220,16 @@ export class BaseService {
         throw error;
       }
 
-      throw new HyperbrowserError(
-        networkErrorMessage(error, "Unknown error occurred"),
-        {
-          code: init?.signal?.aborted ? "request_aborted" : undefined,
-          retryable: !init?.signal?.aborted && isRetryableNetworkError(error),
-          method: init?.method ?? "GET",
-          path: errorRequestPath(path),
-          service: "control",
-          cause: error,
-          statusCode: response?.status,
-          requestId: response ? getRequestId(response) : undefined,
-        }
-      );
+      throw new HyperbrowserError(networkErrorMessage(error, "Unknown error occurred"), {
+        code: init?.signal?.aborted ? "request_aborted" : undefined,
+        retryable: !init?.signal?.aborted && isRetryableNetworkError(error),
+        method: init?.method ?? "GET",
+        path: errorRequestPath(path),
+        service: "control",
+        cause: error,
+        statusCode: response?.status,
+        requestId: response ? getRequestId(response) : undefined,
+      });
     }
   }
 }

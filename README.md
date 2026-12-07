@@ -4,9 +4,10 @@ Checkout the full documentation [here](https://hyperbrowser.ai/docs)
 
 ## Installation
 
-Supported Node.js versions are 22.20.0 through the 22.x line, and 24.5.0 or any
-newer major. Those official builds bundle OpenSSL 3.5 or newer. The SDK uses
-Node's default HTTPS stack, which offers the X25519MLKEM768 key-exchange group.
+Node.js `>=20.20.2` is supported. Node.js `>=22.20.0` (22.x) or `>=24.5.0`
+(bundled with OpenSSL 3.5+) is recommended so the SDK automatically negotiates
+hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768`) first under the
+default TLS policy.
 
 Hyperbrowser can be installed via npm by running:
 
@@ -1163,15 +1164,24 @@ resources. Invalid or conflicting launch sources fail before a network request.
   running for other callers. Lower-level build helpers leave upload timeouts unset
   unless explicitly supplied.
 - `HYPERBROWSER_BASE_URL` supplies the API base URL when `baseUrl` is not provided.
+- `tlsPolicy` (or `HYPERBROWSER_TLS_POLICY` JSON) configures allowed TLS protocol
+  versions and algorithms, defaulting to `{"v1.2": "*", "v1.3": "*"}`
+  (Cloudflare-parity ECDHE AEAD TLS 1.2 + TLS 1.3 preferring `X25519MLKEM768`
+  when OpenSSL 3.5+ is present, falling back to `X25519:P-256:P-384`). Pass
+  `{"v1.3": "*"}` to disable TLS 1.2 or `{"v1.3": ["X25519MLKEM768"]}` to
+  require post-quantum hybrid key exchange strictly.
+- `onTlsHandshake` or `logTls: true` (`HYPERBROWSER_LOG_TLS=1`) emits one
+  structured `{"event":"tls_handshake","component":"node-sdk",...}` record per
+  TLS socket handshake (quiet by default; never logs API keys or tokens).
 
 Public handle classes are available from `@hyperbrowser/sdk/sandbox`; request and
 response types remain under `@hyperbrowser/sdk/types`.
 
 ### Development checks
 
-Supported Node.js versions are 22.20.0 through the 22.x line, and 24.5.0 or newer.
-Run `yarn build`, `yarn typecheck`, `yarn lint`, and `yarn test` for local
-verification. Tests share `vitest.config.ts`:
+The supported Node baseline is 20.20.2 (`>=22.20.0` or `>=24.5.0` recommended
+for OpenSSL 3.5 `X25519MLKEM768` support). Run `yarn build`, `yarn typecheck`,
+`yarn lint`, and `yarn test` for local verification. Tests share `vitest.config.ts`:
 
 - `tests/unit`: isolated logic and mocked contracts (`yarn test:unit`).
 - `tests/integration`: local HTTP, WebSocket, filesystem, and subprocess tests

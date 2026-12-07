@@ -1,3 +1,4 @@
+import type https from "node:https";
 import WebSocket from "ws";
 import { RuntimeTransport } from "./base";
 import { AsyncEventQueue, openRuntimeWebSocket, toWebSocketUrl } from "./ws";
@@ -184,7 +185,8 @@ export class SandboxTerminalHandle {
     private readonly transport: RuntimeTransport,
     private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
     private status: SandboxTerminalStatus,
-    private readonly runtimeProxyOverride?: string
+    private readonly runtimeProxyOverride?: string,
+    private readonly httpsAgent?: https.Agent
   ) {}
 
   get id(): string {
@@ -290,7 +292,11 @@ export class SandboxTerminalHandle {
       headers.Host = target.hostHeader;
     }
 
-    const ws = await openRuntimeWebSocket(target, headers);
+    const ws = await openRuntimeWebSocket(
+      target,
+      headers,
+      this.httpsAgent ? { httpsAgent: this.httpsAgent } : undefined
+    );
 
     const connection = new SandboxTerminalConnection(ws);
     ws.resume?.();
@@ -302,7 +308,8 @@ export class SandboxTerminalApi {
   constructor(
     private readonly transport: RuntimeTransport,
     private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
-    private readonly runtimeProxyOverride?: string
+    private readonly runtimeProxyOverride?: string,
+    private readonly httpsAgent?: https.Agent
   ) {}
 
   async create(params: SandboxTerminalCreateParams): Promise<SandboxTerminalHandle> {
@@ -318,7 +325,8 @@ export class SandboxTerminalApi {
       this.transport,
       this.getConnectionInfo,
       normalizeTerminalStatus(response.pty),
-      this.runtimeProxyOverride
+      this.runtimeProxyOverride,
+      this.httpsAgent
     );
   }
 
@@ -333,7 +341,8 @@ export class SandboxTerminalApi {
       this.transport,
       this.getConnectionInfo,
       normalizeTerminalStatus(response.pty),
-      this.runtimeProxyOverride
+      this.runtimeProxyOverride,
+      this.httpsAgent
     );
   }
 }

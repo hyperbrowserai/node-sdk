@@ -19,13 +19,22 @@ export type {
 } from "./image-builds";
 import { HyperbrowserClient, HyperbrowserError } from "./client";
 import { createCustomerKey, secretEnvelopeDigest } from "./customer-key";
-export { createCustomerKey, secretEnvelopeDigest };
+import { DEFAULT_TLS_POLICY, resolveTlsPolicy } from "./tls";
+export { createCustomerKey, secretEnvelopeDigest, DEFAULT_TLS_POLICY, resolveTlsPolicy };
 export type {
   CustomerKey,
   CustomerKeyAlgorithm,
   CustomerKeyInput,
   CustomerKeyOptions,
 } from "./customer-key";
+export type {
+  TlsHandshakeCallback,
+  TlsHandshakeEvent,
+  TlsPolicy,
+  TlsPolicyInput,
+  TlsVersionPolicyValue,
+} from "./types/config";
+export type { ResolvedTlsPolicy } from "./tls";
 
 // Export HyperbrowserClient as Hyperbrowser for named imports
 export const Hyperbrowser = HyperbrowserClient;
@@ -47,5 +56,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports.DockerCommandError = DockerCommandError;
   module.exports.createCustomerKey = createCustomerKey;
   module.exports.secretEnvelopeDigest = secretEnvelopeDigest;
+  module.exports.DEFAULT_TLS_POLICY = DEFAULT_TLS_POLICY;
+  module.exports.resolveTlsPolicy = resolveTlsPolicy;
   module.exports.default = HyperbrowserClient;
 }

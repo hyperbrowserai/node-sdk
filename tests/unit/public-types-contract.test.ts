@@ -45,6 +45,9 @@ import type {
   StartBatchScrapeJobResponse,
   StartWebCrawlJobParams,
   StartWebCrawlJobResponse,
+  TlsHandshakeEvent,
+  TlsPolicy,
+  HyperbrowserConfig,
   VolumeListResponse,
   WebCrawlJobResponse,
   WebCrawlJobStatus,
@@ -337,5 +340,22 @@ describe("public type compatibility", () => {
     expectTypeOf<SessionProfile["persistNetworkCache"]>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<Session["duration"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<Session["proxyDataConsumed"]>().toEqualTypeOf<string | undefined>();
+  });
+
+  test("exports declarative TLS policy and handshake telemetry types from root types barrel", () => {
+    const config: HyperbrowserConfig = {
+      apiKey: "test-key",
+      tlsPolicy: { "v1.2": "*", "v1.3": ["X25519MLKEM768", "X25519"] },
+      logTls: false,
+      onTlsHandshake: (event: TlsHandshakeEvent) => {
+        expectTypeOf(event.event).toEqualTypeOf<"tls_handshake">();
+        expectTypeOf(event.component).toEqualTypeOf<"node-sdk">();
+        expectTypeOf(event.is_pqc).toEqualTypeOf<boolean>();
+        expectTypeOf(event.mtc_indicated).toEqualTypeOf<boolean>();
+      },
+    };
+    const policy: TlsPolicy = { "v1.3": "*" };
+    expect(config.logTls).toBe(false);
+    expect(policy["v1.3"]).toBe("*");
   });
 });

@@ -1,3 +1,4 @@
+import type https from "node:https";
 import { toJSONSchema } from "zod";
 import zodToJsonSchema from "zod-to-json-schema";
 import { BaseService } from "../base";
@@ -13,10 +14,10 @@ export class WebService extends BaseService {
   public readonly batchFetch: BatchFetchService;
   public readonly crawl: WebCrawlService;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number) {
-    super(apiKey, baseUrl, timeout);
-    this.batchFetch = new BatchFetchService(apiKey, baseUrl, timeout);
-    this.crawl = new WebCrawlService(apiKey, baseUrl, timeout);
+  constructor(apiKey: string, baseUrl: string, timeout: number, httpsAgent?: https.Agent) {
+    super(apiKey, baseUrl, timeout, httpsAgent);
+    this.batchFetch = new BatchFetchService(apiKey, baseUrl, timeout, httpsAgent);
+    this.crawl = new WebCrawlService(apiKey, baseUrl, timeout, httpsAgent);
   }
   /**
    * Fetch a URL and extract content

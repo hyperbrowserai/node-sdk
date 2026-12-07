@@ -1,4 +1,11 @@
-export { HyperbrowserConfig } from "./config";
+export {
+  HyperbrowserConfig,
+  TlsHandshakeCallback,
+  TlsHandshakeEvent,
+  TlsPolicy,
+  TlsPolicyInput,
+  TlsVersionPolicyValue,
+} from "./config";
 export * from "./webmcp";
 export {
   StartCrawlJobParams,

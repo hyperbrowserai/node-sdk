@@ -1,77 +1,36 @@
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import https from "node:https";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+import tls from "node:tls";
+import { promisify } from "node:util";
+import fetch from "node-fetch";
+import { describe, expect, test, vi } from "vitest";
+import WebSocket, { WebSocketServer } from "ws";
 import { HyperbrowserClient } from "../../src/client";
+import { openRuntimeWebSocket } from "../../src/sandbox/ws";
+import {
+  createAgentSelector,
+  createTlsAgent,
+  resolveTlsPolicy,
+  supportsOpenSslGroup,
+} from "../../src/tls";
+import type { TlsHandshakeEvent } from "../../src/types";
+import { generateEcdsaP256Cert, generateRsa2048Cert } from "../helpers/tls-certs";
 
-/** IANA TLS supported group for the OpenSSL 3.5 default hybrid key share. */
-const X25519MLKEM768 = 0x11ec;
+const execFileAsync = promisify(execFile);
 
-const NODE_ENGINE = ">=22.20.0 <23 || >=24.5.0";
+/** IANA TLS supported group IDs. */
+const X25519MLKEM768_ID = 0x11ec;
+const X25519_ID = 0x001d;
 
 type ClientHelloGroups = {
   groups: number[];
   shares: number[];
 };
 
-type EngineOperator = ">=" | "<=" | ">" | "<";
-
-const isEngineOperator = (value: string | undefined): value is EngineOperator =>
-  value === ">=" || value === "<=" || value === ">" || value === "<";
-
-const compareVersions = (left: string, right: string): number => {
-  const parse = (version: string): [number, number, number] => {
-    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
-    if (!match) {
-      throw new Error(`invalid version ${version}`);
-    }
-    return [Number(match[1]), Number(match[2]), Number(match[3])];
-  };
-  const [leftMajor, leftMinor, leftPatch] = parse(left);
-  const [rightMajor, rightMinor, rightPatch] = parse(right);
-  return leftMajor - rightMajor || leftMinor - rightMinor || leftPatch - rightPatch;
-};
-
-/** Interprets the SDK engines range: `>=floor <ceiling` alternatives joined by ` || `. */
-const nodeEngineAllows = (version: string, range: string): boolean => {
-  const alternatives = range.split("||").map((alternative) => alternative.trim());
-  return alternatives.some((alternative) =>
-    alternative.split(/\s+/).every((comparator) => {
-      const match = /^(>=|<=|>|<)(\d+(?:\.\d+){0,2})$/.exec(comparator);
-      if (!match) {
-        throw new Error(`unsupported engines comparator ${comparator}`);
-      }
-      const operator = match[1];
-      if (!isEngineOperator(operator)) {
-        throw new Error(`unsupported engines comparator ${comparator}`);
-      }
-      const bound = (match[2] ?? "").split(".");
-      while (bound.length < 3) {
-        bound.push("0");
-      }
-      const order = compareVersions(version, bound.join("."));
-      switch (operator) {
-        case ">=":
-          return order >= 0;
-        case "<=":
-          return order <= 0;
-        case ">":
-          return order > 0;
-        case "<":
-          return order < 0;
-        default: {
-          const unexpected: never = operator;
-          throw new Error(`unsupported engines comparator ${unexpected}`);
-        }
-      }
-    })
-  );
-};
-
-/**
- * Reads supported_groups and key_share from a TLS ClientHello record.
- * Returns undefined until `buf` holds the whole record.
- */
 const readClientHelloGroups = (buf: Buffer): ClientHelloGroups | undefined => {
   if (buf.length < 5) {
     return undefined;
@@ -147,29 +106,45 @@ const readClientHelloGroups = (buf: Buffer): ClientHelloGroups | undefined => {
   return { groups, shares };
 };
 
-describe("default HTTPS key exchange", () => {
-  test("engines require the Node releases that bundle OpenSSL 3.5", () => {
+const withHttpsServer = async <T>(
+  serverOptions: tls.TlsOptions,
+  run: (port: number) => Promise<T>
+): Promise<T> => {
+  const server = https.createServer(serverOptions, (req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, path: req.url }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    server.close();
+    throw new Error("Failed to bind loopback HTTPS server");
+  }
+  try {
+    return await run(addr.port);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+};
+
+describe("SDK TLS policy & handshake telemetry on loopback", () => {
+  const ecCert = generateEcdsaP256Cert();
+  const rsaCert = generateRsa2048Cert();
+  const runtimeSupportsMlkem = supportsOpenSslGroup("X25519MLKEM768");
+
+  test("preserves Node >=20.20.2 compatibility in package.json engines", () => {
     const packageJson = JSON.parse(
       readFileSync(path.join(__dirname, "../../package.json"), "utf8")
     ) as { engines?: { node?: string } };
 
-    expect(packageJson.engines?.node).toBe(NODE_ENGINE);
-
-    const allowed = ["22.20.0", "22.22.1", "22.23.5", "24.5.0", "25.0.0", "26.8.0"];
-    const blocked = ["20.20.2", "22.19.0", "23.0.0", "23.11.0", "24.0.0", "24.4.1"];
-
-    for (const version of allowed) {
-      expect(nodeEngineAllows(version, NODE_ENGINE), version).toBe(true);
-    }
-    for (const version of blocked) {
-      expect(nodeEngineAllows(version, NODE_ENGINE), version).toBe(false);
-    }
+    expect(packageJson.engines?.node).toBe(">=20.20.2");
   });
 
-  test("the SDK HTTPS client offers X25519MLKEM768 as its first key share", async () => {
-    const openssl = process.versions.openssl ?? "0.0.0";
-    expect(compareVersions(openssl, "3.5.0")).toBeGreaterThanOrEqual(0);
-
+  test("default policy ClientHello offers X25519MLKEM768 first on OpenSSL 3.5+ and X25519 on OpenSSL 3.0", async () => {
     const hellos: ClientHelloGroups[] = [];
     const server = net.createServer((socket) => {
       const chunks: Buffer[] = [];
@@ -209,9 +184,400 @@ describe("default HTTPS key exchange", () => {
     }
 
     expect(hellos.length).toBeGreaterThan(0);
+    const expectedFirstGroup = runtimeSupportsMlkem ? X25519MLKEM768_ID : X25519_ID;
     for (const hello of hellos) {
-      expect(hello.groups[0], `supported groups ${hello.groups.join(",")}`).toBe(X25519MLKEM768);
-      expect(hello.shares[0], `key shares ${hello.shares.join(",")}`).toBe(X25519MLKEM768);
+      expect(hello.groups[0], `supported groups ${hello.groups.join(",")}`).toBe(
+        expectedFirstGroup
+      );
+      expect(hello.shares[0], `key shares ${hello.shares.join(",")}`).toBe(expectedFirstGroup);
+    }
+  });
+
+  test("default policy negotiates X25519MLKEM768 on OpenSSL 3.5+ and emits once-per-connection telemetry", async () => {
+    const events: TlsHandshakeEvent[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    try {
+      await withHttpsServer(
+        {
+          key: ecCert.keyPem,
+          cert: ecCert.certPem,
+          ecdhCurve: runtimeSupportsMlkem ? "X25519MLKEM768:X25519" : "X25519",
+        },
+        async (port) => {
+          const agent = createTlsAgent({
+            policy: resolveTlsPolicy(),
+            ca: ecCert.certPem,
+            onTlsHandshake: (event) => events.push(event),
+          });
+          try {
+            const selector = createAgentSelector(agent);
+            const r1 = await fetch(`https://127.0.0.1:${port}/first?token=secret-query`, {
+              agent: selector,
+              headers: { "x-api-key": "hb_super_secret_key" },
+            });
+            expect(r1.status).toBe(200);
+
+            // Second request reuses the keepAlive TLS connection — no duplicate handshake event.
+            const r2 = await fetch(`https://127.0.0.1:${port}/second`, {
+              agent: selector,
+              headers: { "x-api-key": "hb_super_secret_key" },
+            });
+            expect(r2.status).toBe(200);
+          } finally {
+            agent.destroy();
+          }
+        }
+      );
+    } finally {
+      // Default logTls is false, so console.log was never invoked!
+      expect(logSpy).not.toHaveBeenCalled();
+      logSpy.mockRestore();
+    }
+
+    expect(events).toHaveLength(1);
+    const handshake = events[0]!;
+    expect(handshake.event).toBe("tls_handshake");
+    expect(handshake.component).toBe("node-sdk");
+    expect(handshake.host).toBe("127.0.0.1");
+    expect(handshake.tls_version).toBe("TLSv1.3");
+    expect(handshake.cipher_suite).toMatch(/^TLS_AES_|^TLS_CHACHA20_/);
+    expect(handshake.key_exchange).toBe(runtimeSupportsMlkem ? "X25519MLKEM768" : "X25519");
+    expect(handshake.is_pqc).toBe(runtimeSupportsMlkem);
+    expect(handshake.cert_sig_alg).toBe("ecdsa-with-SHA256");
+    expect(handshake.cert_key_alg).toBe("ECDSA-P256");
+    expect(handshake.mtc_indicated).toBe(false);
+    expect(JSON.stringify(handshake)).not.toContain("hb_super_secret_key");
+    expect(JSON.stringify(handshake)).not.toContain("secret-query");
+  });
+
+  test("default policy falls back cleanly to classical TLS 1.3 (X25519 / P-256) and ECDHE TLS 1.2", async () => {
+    const events: TlsHandshakeEvent[] = [];
+
+    // 1. Classical TLS 1.3 P-256 server (triggers HelloRetryRequest when client offers X25519MLKEM768 key share)
+    await withHttpsServer(
+      { key: ecCert.keyPem, cert: ecCert.certPem, ecdhCurve: "P-256" },
+      async (port) => {
+        const agent = createTlsAgent({
+          policy: resolveTlsPolicy(),
+          ca: ecCert.certPem,
+          onTlsHandshake: (event) => events.push(event),
+        });
+        try {
+          const res = await fetch(`https://127.0.0.1:${port}/p256`, {
+            agent: createAgentSelector(agent),
+          });
+          expect(res.status).toBe(200);
+        } finally {
+          agent.destroy();
+        }
+      }
+    );
+
+    // 2. ECDHE AEAD TLS 1.2 server with RSA certificate
+    await withHttpsServer(
+      {
+        key: rsaCert.keyPem,
+        cert: rsaCert.certPem,
+        minVersion: "TLSv1.2",
+        maxVersion: "TLSv1.2",
+        ecdhCurve: "X25519",
+      },
+      async (port) => {
+        const agent = createTlsAgent({
+          policy: resolveTlsPolicy(),
+          ca: rsaCert.certPem,
+          onTlsHandshake: (event) => events.push(event),
+        });
+        try {
+          const res = await fetch(`https://127.0.0.1:${port}/tls12`, {
+            agent: createAgentSelector(agent),
+          });
+          expect(res.status).toBe(200);
+        } finally {
+          agent.destroy();
+        }
+      }
+    );
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      tls_version: "TLSv1.3",
+      key_exchange: "P-256",
+      is_pqc: false,
+      cert_sig_alg: "ecdsa-with-SHA256",
+      mtc_indicated: false,
+    });
+    expect(events[1]).toMatchObject({
+      tls_version: "TLSv1.2",
+      key_exchange: "X25519",
+      is_pqc: false,
+      cert_sig_alg: "sha256WithRSAEncryption",
+      cert_key_alg: "RSA-2048",
+      mtc_indicated: false,
+    });
+    expect(events[1]!.cipher_suite).toMatch(/^ECDHE-RSA-.*(GCM|CHACHA20)/);
+  });
+
+  test("rejects static-RSA TLS 1.2 servers under default Cloudflare-parity policy", async () => {
+    await withHttpsServer(
+      {
+        key: rsaCert.keyPem,
+        cert: rsaCert.certPem,
+        minVersion: "TLSv1.2",
+        maxVersion: "TLSv1.2",
+        ciphers: "AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA",
+      },
+      async (port) => {
+        const agent = createTlsAgent({
+          policy: resolveTlsPolicy(),
+          ca: rsaCert.certPem,
+        });
+        try {
+          await expect(
+            fetch(`https://127.0.0.1:${port}/static-rsa`, {
+              agent: createAgentSelector(agent),
+            })
+          ).rejects.toThrow();
+        } finally {
+          agent.destroy();
+        }
+      }
+    );
+  });
+
+  test('enforces {"v1.3": "*"} by rejecting TLS 1.2 servers and enforces {"v1.3": ["X25519MLKEM768"]} against classical TLS 1.3', async () => {
+    await withHttpsServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        minVersion: "TLSv1.2",
+        maxVersion: "TLSv1.2",
+      },
+      async (port) => {
+        const agent = createTlsAgent({
+          policy: resolveTlsPolicy({ "v1.3": "*" }),
+          ca: ecCert.certPem,
+        });
+        try {
+          await expect(
+            fetch(`https://127.0.0.1:${port}/no-tls12`, {
+              agent: createAgentSelector(agent),
+            })
+          ).rejects.toThrow();
+        } finally {
+          agent.destroy();
+        }
+      }
+    );
+
+    if (!runtimeSupportsMlkem) {
+      expect(() => resolveTlsPolicy({ "v1.3": ["X25519MLKEM768"] })).toThrow(
+        /X25519MLKEM768.*not supported/i
+      );
+      return;
+    }
+
+    // Strict PQC policy succeeds against X25519MLKEM768 TLS 1.3 server
+    await withHttpsServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        ecdhCurve: "X25519MLKEM768",
+      },
+      async (port) => {
+        const events: TlsHandshakeEvent[] = [];
+        const agent = createTlsAgent({
+          policy: resolveTlsPolicy({ "v1.3": ["X25519MLKEM768"] }),
+          ca: ecCert.certPem,
+          onTlsHandshake: (e) => events.push(e),
+        });
+        try {
+          const res = await fetch(`https://127.0.0.1:${port}/pqc-only`, {
+            agent: createAgentSelector(agent),
+          });
+          expect(res.status).toBe(200);
+          expect(events).toHaveLength(1);
+          expect(events[0]!.key_exchange).toBe("X25519MLKEM768");
+          expect(events[0]!.is_pqc).toBe(true);
+        } finally {
+          agent.destroy();
+        }
+      }
+    );
+
+    // Strict PQC policy rejects classical X25519-only TLS 1.3 server
+    await withHttpsServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        ecdhCurve: "X25519",
+      },
+      async (port) => {
+        const agent = createTlsAgent({
+          policy: resolveTlsPolicy({ "v1.3": ["X25519MLKEM768"] }),
+          ca: ecCert.certPem,
+        });
+        try {
+          await expect(
+            fetch(`https://127.0.0.1:${port}/classical-only`, {
+              agent: createAgentSelector(agent),
+            })
+          ).rejects.toThrow();
+        } finally {
+          agent.destroy();
+        }
+      }
+    );
+  });
+
+  test("applies TLS policy and handshake telemetry to runtime WebSocket (wss://) connections", async () => {
+    const server = https.createServer({
+      key: ecCert.keyPem,
+      cert: ecCert.certPem,
+      ecdhCurve: runtimeSupportsMlkem ? "X25519MLKEM768:X25519" : "X25519",
+    });
+    const wss = new WebSocketServer({ server });
+    wss.on("connection", (ws) => {
+      ws.send(JSON.stringify({ ready: true }));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      server.close();
+      throw new Error("Failed to bind WSS server");
+    }
+
+    const events: TlsHandshakeEvent[] = [];
+    const agent = createTlsAgent({
+      policy: resolveTlsPolicy({ "v1.3": "*" }),
+      ca: ecCert.certPem,
+      onTlsHandshake: (event) => events.push(event),
+    });
+
+    try {
+      const ws = await openRuntimeWebSocket(
+        { url: `wss://127.0.0.1:${addr.port}/sandbox/pty/1/ws?sessionId=sbx_secret` },
+        { Authorization: "Bearer super-secret-runtime-token" },
+        { httpsAgent: agent }
+      );
+      const message = await new Promise<string>((resolve, reject) => {
+        ws.once("message", (data) => resolve(data.toString()));
+        ws.once("error", reject);
+        ws.resume();
+      });
+      expect(JSON.parse(message)).toEqual({ ready: true });
+      ws.close();
+      if (ws.readyState !== WebSocket.CLOSED) {
+        ws.terminate();
+      }
+    } finally {
+      agent.destroy();
+      wss.close();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    expect(events).toHaveLength(1);
+    expect(events[0]!.tls_version).toBe("TLSv1.3");
+    expect(events[0]!.key_exchange).toBe(runtimeSupportsMlkem ? "X25519MLKEM768" : "X25519");
+    expect(events[0]!.is_pqc).toBe(runtimeSupportsMlkem);
+    expect(JSON.stringify(events[0])).not.toContain("super-secret-runtime-token");
+    expect(JSON.stringify(events[0])).not.toContain("sbx_secret");
+  });
+
+  test("HyperbrowserClient end-to-end with HYPERBROWSER_LOG_TLS=1 logs structured JSON without secrets", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "hb-node-sdk-tls-"));
+    const caPath = path.join(tmpDir, "ca.pem");
+    writeFileSync(caPath, ecCert.certPem, "utf8");
+
+    const server = https.createServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        ecdhCurve: runtimeSupportsMlkem ? "X25519MLKEM768:X25519" : "X25519",
+      },
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            usage: 10,
+            remaining: 90,
+            limit: 100,
+          })
+        );
+      }
+    );
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      server.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+      throw new Error("Failed to bind HTTPS server");
+    }
+
+    try {
+      const srcIndexPath = path.join(__dirname, "../../src/index.ts");
+      const script = `
+        const { Hyperbrowser } = require(${JSON.stringify(srcIndexPath)});
+        (async () => {
+          const client = new Hyperbrowser({
+            apiKey: "hb_secret_live_key_12345",
+            baseUrl: "https://127.0.0.1:${addr.port}",
+          });
+          await client.team.getCreditInfo();
+          await client.team.getCreditInfo();
+        })().catch((err) => {
+          console.error(err);
+          process.exit(1);
+        });
+      `;
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        ["-r", "ts-node/register/transpile-only", "-e", script],
+        {
+          cwd: path.join(__dirname, "../.."),
+          env: {
+            ...process.env,
+            NODE_EXTRA_CA_CERTS: caPath,
+            HYPERBROWSER_LOG_TLS: "1",
+            HYPERBROWSER_TLS_POLICY: JSON.stringify({ "v1.3": "*" }),
+          },
+        }
+      );
+
+      const lines = stdout
+        .trim()
+        .split("\n")
+        .filter((line) => line.trim().length > 0);
+      expect(lines).toHaveLength(1);
+      expect(stdout).not.toContain("hb_secret_live_key_12345");
+
+      const parsed = JSON.parse(lines[0]!) as TlsHandshakeEvent;
+      expect(parsed).toMatchObject({
+        event: "tls_handshake",
+        component: "node-sdk",
+        host: "127.0.0.1",
+        port: addr.port,
+        tls_version: "TLSv1.3",
+        key_exchange: runtimeSupportsMlkem ? "X25519MLKEM768" : "X25519",
+        is_pqc: runtimeSupportsMlkem,
+        cert_sig_alg: "ecdsa-with-SHA256",
+        mtc_indicated: false,
+      });
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

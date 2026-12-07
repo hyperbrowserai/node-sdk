@@ -1,4 +1,5 @@
 import { Blob, Buffer } from "buffer";
+import type https from "node:https";
 import nodePath from "path";
 import { ReadableStream } from "node:stream/web";
 import WebSocket from "ws";
@@ -241,7 +242,8 @@ export class SandboxFileWatchHandle {
     private readonly transport: RuntimeTransport,
     private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
     private status: SandboxFileWatchStatus,
-    private readonly runtimeProxyOverride?: string
+    private readonly runtimeProxyOverride?: string,
+    private readonly httpsAgent?: https.Agent
   ) {}
 
   get id(): string {
@@ -313,7 +315,10 @@ export class SandboxFileWatchHandle {
       headers.Host = target.hostHeader;
     }
 
-    const ws = await openRuntimeWebSocket(target, headers, { signal });
+    const ws = await openRuntimeWebSocket(target, headers, {
+      signal,
+      httpsAgent: this.httpsAgent,
+    });
     this.connections.add(ws);
     const queue = new AsyncEventQueue<SandboxFileWatchStreamEvent>();
     const abort = () => {
@@ -460,7 +465,8 @@ export class SandboxFilesApi {
     private readonly transport: RuntimeTransport,
     private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
     private readonly runtimeProxyOverride?: string,
-    private readonly defaultRunAs?: string
+    private readonly defaultRunAs?: string,
+    private readonly httpsAgent?: https.Agent
   ) {}
 
   withRunAs(runAs?: string): SandboxFilesApi {
@@ -469,7 +475,8 @@ export class SandboxFilesApi {
       this.transport,
       this.getConnectionInfo,
       this.runtimeProxyOverride,
-      normalized ? normalized : undefined
+      normalized ? normalized : undefined,
+      this.httpsAgent
     );
   }
 
@@ -773,7 +780,8 @@ export class SandboxFilesApi {
       this.transport,
       this.getConnectionInfo,
       response.watch,
-      this.runtimeProxyOverride
+      this.runtimeProxyOverride,
+      this.httpsAgent
     );
   }
 
@@ -787,7 +795,8 @@ export class SandboxFilesApi {
       this.transport,
       this.getConnectionInfo,
       response.watch,
-      this.runtimeProxyOverride
+      this.runtimeProxyOverride,
+      this.httpsAgent
     );
   }
 

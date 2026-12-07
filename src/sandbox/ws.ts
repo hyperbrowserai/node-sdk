@@ -1,6 +1,8 @@
 import type { IncomingMessage } from "http";
+import type https from "node:https";
 import WebSocket from "ws";
 import { HyperbrowserError } from "../error";
+import { createClientNetworkRuntime } from "../tls";
 import { runtimeBaseUrlSessionId } from "./runtime-path";
 
 export class AsyncEventQueue<T> implements AsyncIterable<T> {
@@ -253,18 +255,34 @@ const buildHandshakeError = async (response: IncomingMessage): Promise<Hyperbrow
 export const openRuntimeWebSocket = async (
   target: RuntimeTransportTarget,
   headers: Record<string, string>,
-  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+  options: { signal?: AbortSignal; timeoutMs?: number; httpsAgent?: https.Agent } = {}
 ): Promise<WebSocket> =>
   new Promise<WebSocket>((resolve, reject) => {
     let settled = false;
     let response: IncomingMessage | undefined;
     if (options.signal?.aborted) {
-      reject(new HyperbrowserError("Runtime websocket request canceled", {
-        code: "request_aborted", service: "runtime", retryable: false,
-      }));
+      reject(
+        new HyperbrowserError("Runtime websocket request canceled", {
+          code: "request_aborted",
+          service: "runtime",
+          retryable: false,
+        })
+      );
       return;
     }
-    const socket = new WebSocket(target.url, { headers });
+    let agent: https.Agent | undefined;
+    if (target.url.startsWith("wss:")) {
+      try {
+        agent = options.httpsAgent ?? createClientNetworkRuntime().httpsAgent;
+      } catch (error) {
+        reject(normalizeWebSocketError(error));
+        return;
+      }
+    }
+    const socket = new WebSocket(target.url, {
+      headers,
+      ...(agent !== undefined ? { agent } : {}),
+    });
     const cleanup = () => {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", abort);
@@ -279,12 +297,25 @@ export const openRuntimeWebSocket = async (
       socket.terminate();
       reject(normalizeWebSocketError(error));
     };
-    const abort = () => rejectOnce(new HyperbrowserError("Runtime websocket request canceled", {
-      code: "request_aborted", service: "runtime", retryable: false,
-    }));
-    const timer = setTimeout(() => rejectOnce(new HyperbrowserError("Runtime websocket handshake timed out", {
-      code: "request_timeout", service: "runtime", retryable: true,
-    })), options.timeoutMs ?? 30_000);
+    const abort = () =>
+      rejectOnce(
+        new HyperbrowserError("Runtime websocket request canceled", {
+          code: "request_aborted",
+          service: "runtime",
+          retryable: false,
+        })
+      );
+    const timer = setTimeout(
+      () =>
+        rejectOnce(
+          new HyperbrowserError("Runtime websocket handshake timed out", {
+            code: "request_timeout",
+            service: "runtime",
+            retryable: true,
+          })
+        ),
+      options.timeoutMs ?? 30_000
+    );
     timer.unref?.();
     options.signal?.addEventListener("abort", abort, { once: true });
 

@@ -1,3 +1,4 @@
+import type https from "node:https";
 import { HyperbrowserError } from "../error";
 import { SandboxFilesApi } from "../sandbox/files";
 import { RuntimeConnection, RuntimeTransport } from "../sandbox/base";
@@ -114,7 +115,13 @@ const normalizeSandbox = (sandbox: WireSandbox): Sandbox => {
     creditsUsed: optionalNumber(rest.creditsUsed) ?? null,
     exposedPorts: rest.exposedPorts ?? [],
     containsSecrets: rest.containsSecrets ?? false,
-    network: rest.network ? { ...rest.network, allowOut: rest.network.allowOut ?? [], denyOut: rest.network.denyOut ?? [] } : rest.network,
+    network: rest.network
+      ? {
+          ...rest.network,
+          allowOut: rest.network.allowOut ?? [],
+          denyOut: rest.network.denyOut ?? [],
+        }
+      : rest.network,
   };
 };
 
@@ -253,13 +260,22 @@ const validatePagination = (params: { page?: number; limit?: number }, maxLimit?
     throw new HyperbrowserError(`limit must be at most ${maxLimit}`);
 };
 
-const validateImageBuildFormat = (params: { inputFormat?: string; sourcePlatform?: string }): void => {
+const validateImageBuildFormat = (params: {
+  inputFormat?: string;
+  sourcePlatform?: string;
+}): void => {
   if (params.sourcePlatform !== undefined && params.sourcePlatform !== "linux/amd64")
     throw new HyperbrowserError("sourcePlatform must be linux/amd64");
-  if (params.inputFormat !== undefined && ![
-    "rootfs_export_tar_gz", "dockerfile_context_tar_gz",
-    "dockerfile_context_manifest_v1", "docker_image_manifest_v1",
-  ].includes(params.inputFormat)) throw new HyperbrowserError("Unsupported image build inputFormat");
+  if (
+    params.inputFormat !== undefined &&
+    ![
+      "rootfs_export_tar_gz",
+      "dockerfile_context_tar_gz",
+      "dockerfile_context_manifest_v1",
+      "docker_image_manifest_v1",
+    ].includes(params.inputFormat)
+  )
+    throw new HyperbrowserError("Unsupported image build inputFormat");
 };
 
 const serializeCreateImageBuildParams = (
@@ -268,23 +284,24 @@ const serializeCreateImageBuildParams = (
   validateImageBuildFormat(params);
   for (const key of ["builderCpus", "builderMemoryMiB", "builderScratchMiB"] as const) {
     const value = params[key];
-    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) throw new HyperbrowserError(`${key} must be a positive integer`);
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1))
+      throw new HyperbrowserError(`${key} must be a positive integer`);
   }
-  return ({
-  imageName: params.imageName,
-  inputSha256: params.inputSha256,
-  inputSizeBytes: params.inputSizeBytes,
-  vcpus: params.builderCpus,
-  memMiB: params.builderMemoryMiB,
-  scratchMiB: params.builderScratchMiB,
-  inputFormat: params.inputFormat,
-  sourcePlatform: params.sourcePlatform,
-  imageConfigUser: params.imageConfigUser,
-  imageInit: params.imageInit,
-  dockerfilePath: params.dockerfilePath,
-  contextManifest: params.contextManifest,
-  dockerImageManifest: params.dockerImageManifest,
-});
+  return {
+    imageName: params.imageName,
+    inputSha256: params.inputSha256,
+    inputSizeBytes: params.inputSizeBytes,
+    vcpus: params.builderCpus,
+    memMiB: params.builderMemoryMiB,
+    scratchMiB: params.builderScratchMiB,
+    inputFormat: params.inputFormat,
+    sourcePlatform: params.sourcePlatform,
+    imageConfigUser: params.imageConfigUser,
+    imageInit: params.imageInit,
+    dockerfilePath: params.dockerfilePath,
+    contextManifest: params.contextManifest,
+    dockerImageManifest: params.dockerImageManifest,
+  };
 };
 
 const normalizeImageBuildPlatform = (platform: string | undefined): string => {
@@ -360,7 +377,8 @@ export class SandboxHandle {
     this.transport = new RuntimeTransport(
       (forceRefresh) => this.resolveRuntimeConnection(forceRefresh),
       service.runtimeTimeout,
-      service.runtimeProxyOverride
+      service.runtimeProxyOverride,
+      service.runtimeHttpsAgent
     );
     this.processes = new SandboxProcessesApi(this.transport, {
       sandboxId: detail.id,
@@ -373,12 +391,15 @@ export class SandboxHandle {
     this.files = new SandboxFilesApi(
       this.transport,
       () => this.resolveRuntimeSocketConnectionInfo(),
-      service.runtimeProxyOverride
+      service.runtimeProxyOverride,
+      undefined,
+      service.runtimeHttpsAgent
     );
     this.terminal = new SandboxTerminalApi(
       this.transport,
       () => this.resolveRuntimeSocketConnectionInfo(),
-      service.runtimeProxyOverride
+      service.runtimeProxyOverride,
+      service.runtimeHttpsAgent
     );
     this.pty = this.terminal;
   }
@@ -640,11 +661,19 @@ export class SandboxHandle {
 export class SandboxesService extends BaseService {
   public readonly runtimeTimeout: number;
   public readonly runtimeProxyOverride?: string;
+  public readonly runtimeHttpsAgent?: https.Agent;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number, runtimeProxyOverride?: string) {
-    super(apiKey, baseUrl, timeout);
+  constructor(
+    apiKey: string,
+    baseUrl: string,
+    timeout: number,
+    runtimeProxyOverride?: string,
+    httpsAgent?: https.Agent
+  ) {
+    super(apiKey, baseUrl, timeout, httpsAgent);
     this.runtimeTimeout = timeout;
     this.runtimeProxyOverride = runtimeProxyOverride;
+    this.runtimeHttpsAgent = httpsAgent;
   }
 
   async create(params: CreateSandboxParams): Promise<SandboxHandle> {
@@ -1027,7 +1056,9 @@ export class SandboxesService extends BaseService {
     };
     try {
       for (;;) {
-        const build = await this.getImageBuild(buildId, { signal: controller.signal }).catch(waitFailure);
+        const build = await this.getImageBuild(buildId, { signal: controller.signal }).catch(
+          waitFailure
+        );
         if (build.status === "completed") return build;
         if (build.status === "failed" || build.status === "canceled") {
           throw new HyperbrowserError(
@@ -1347,6 +1378,7 @@ export class SandboxesService extends BaseService {
       await uploadMissingImageBuildArtifacts(createResult.uploads, artifacts, {
         label,
         timeout: options.uploadTimeout,
+        agent: this.getAgentSelector(),
       });
       const build = await this.completeImageBuildResilient(buildId, artifact);
       buildStarted = true;

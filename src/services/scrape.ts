@@ -1,3 +1,4 @@
+import type https from "node:https";
 import {
   BatchScrapeJobResponse,
   BatchScrapeJobStatusResponse,
@@ -168,9 +169,9 @@ export class BatchScrapeService extends BaseService {
 export class ScrapeService extends BaseService {
   public readonly batch: BatchScrapeService;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number) {
-    super(apiKey, baseUrl, timeout);
-    this.batch = new BatchScrapeService(apiKey, baseUrl, timeout);
+  constructor(apiKey: string, baseUrl: string, timeout: number, httpsAgent?: https.Agent) {
+    super(apiKey, baseUrl, timeout, httpsAgent);
+    this.batch = new BatchScrapeService(apiKey, baseUrl, timeout, httpsAgent);
   }
 
   /**

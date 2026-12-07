@@ -1,6 +1,7 @@
-import fetch from "node-fetch";
+import fetch, { RequestInit } from "node-fetch";
 import { createReadStream, statSync } from "fs";
 import { PassThrough } from "stream";
+import { createClientNetworkRuntime } from "../../tls";
 import { SandboxImageBuildUpload } from "../../types/sandbox";
 import { DockerImageBuildArtifact } from "./artifacts";
 import { sleep } from "./common";
@@ -19,7 +20,8 @@ const uploadOnce = async (
   upload: SandboxImageBuildUpload,
   artifactPath: string,
   method: string,
-  timeoutSeconds: number | null | undefined
+  timeoutSeconds: number | null | undefined,
+  agent?: RequestInit["agent"]
 ): Promise<void> => {
   const size = statSync(artifactPath).size;
   const headers: Record<string, string> = { ...(upload.headers || {}) };
@@ -47,11 +49,15 @@ const uploadOnce = async (
   resetTimer();
 
   try {
+    const effectiveAgent =
+      agent ??
+      (upload.url.startsWith("https:") ? createClientNetworkRuntime().agentSelector : undefined);
     const response = await fetch(upload.url, {
       method,
       headers,
       body: size === 0 ? undefined : body,
       signal: controller.signal,
+      ...(effectiveAgent !== undefined ? { agent: effectiveAgent } : {}),
     });
     resetTimer();
     const text = await response.text();
@@ -75,7 +81,7 @@ const uploadOnce = async (
 export const uploadImageBuildArtifact = async (
   upload: SandboxImageBuildUpload,
   artifactPath: string,
-  options: { timeout?: number | null } = {}
+  options: { timeout?: number | null; agent?: RequestInit["agent"] } = {}
 ): Promise<void> => {
   const artifactSize = statSync(artifactPath).size;
   if (upload.maxUploadBytes > 0 && artifactSize > upload.maxUploadBytes) {
@@ -88,7 +94,7 @@ export const uploadImageBuildArtifact = async (
   let lastError: unknown;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      await uploadOnce(upload, artifactPath, method, options.timeout);
+      await uploadOnce(upload, artifactPath, method, options.timeout, options.agent);
       return;
     } catch (error) {
       lastError = error;
@@ -109,7 +115,7 @@ export const uploadImageBuildArtifact = async (
 export const uploadMissingImageBuildArtifacts = async (
   uploads: SandboxImageBuildUpload[] | undefined,
   artifacts: Record<string, DockerImageBuildArtifact>,
-  options: { label: string; timeout?: number | null }
+  options: { label: string; timeout?: number | null; agent?: RequestInit["agent"] }
 ): Promise<void> => {
   const requested: Array<[SandboxImageBuildUpload, DockerImageBuildArtifact, string]> = [];
   const seen = new Set<string>();
@@ -148,7 +154,10 @@ export const uploadMissingImageBuildArtifacts = async (
       const [upload, artifact, digest] = requested[next];
       next += 1;
       try {
-        await uploadImageBuildArtifact(upload, artifact.path, { timeout: options.timeout });
+        await uploadImageBuildArtifact(upload, artifact.path, {
+          timeout: options.timeout,
+          agent: options.agent,
+        });
       } catch (error) {
         failed = true;
         throw new Error(

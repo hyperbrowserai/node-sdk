@@ -20,6 +20,7 @@ import { SandboxesService } from "./services/sandboxes";
 import { VolumesService } from "./services/volumes";
 import { SecretsService } from "./services/secrets";
 import { VaultsService } from "./services/vaults";
+import { createClientNetworkRuntime } from "./tls";
 
 import { HyperbrowserError } from "./error";
 export { HyperbrowserError } from "./error";
@@ -62,29 +63,37 @@ export class HyperbrowserClient {
       );
     }
 
-    this.sessions = new SessionsService(apiKey, baseUrl, timeout);
-    this.scrape = new ScrapeService(apiKey, baseUrl, timeout);
-    this.crawl = new CrawlService(apiKey, baseUrl, timeout);
-    this.extract = new ExtractService(apiKey, baseUrl, timeout);
-    this.profiles = new ProfilesService(apiKey, baseUrl, timeout);
-    this.extensions = new ExtensionService(apiKey, baseUrl, timeout);
-    this.web = new WebService(apiKey, baseUrl, timeout);
-    this.team = new TeamService(apiKey, baseUrl, timeout);
-    this.computerAction = new ComputerActionService(apiKey, baseUrl, timeout);
-    this.sandboxes = new SandboxesService(apiKey, baseUrl, timeout, runtimeProxyOverride);
-    this.volumes = new VolumesService(apiKey, baseUrl, timeout);
-    this.secrets = new SecretsService(apiKey, baseUrl, timeout);
-    this.vaults = new VaultsService(apiKey, baseUrl, timeout);
+    const { httpsAgent } = createClientNetworkRuntime(config);
+
+    this.sessions = new SessionsService(apiKey, baseUrl, timeout, httpsAgent);
+    this.scrape = new ScrapeService(apiKey, baseUrl, timeout, httpsAgent);
+    this.crawl = new CrawlService(apiKey, baseUrl, timeout, httpsAgent);
+    this.extract = new ExtractService(apiKey, baseUrl, timeout, httpsAgent);
+    this.profiles = new ProfilesService(apiKey, baseUrl, timeout, httpsAgent);
+    this.extensions = new ExtensionService(apiKey, baseUrl, timeout, httpsAgent);
+    this.web = new WebService(apiKey, baseUrl, timeout, httpsAgent);
+    this.team = new TeamService(apiKey, baseUrl, timeout, httpsAgent);
+    this.computerAction = new ComputerActionService(apiKey, baseUrl, timeout, httpsAgent);
+    this.sandboxes = new SandboxesService(
+      apiKey,
+      baseUrl,
+      timeout,
+      runtimeProxyOverride,
+      httpsAgent
+    );
+    this.volumes = new VolumesService(apiKey, baseUrl, timeout, httpsAgent);
+    this.secrets = new SecretsService(apiKey, baseUrl, timeout, httpsAgent);
+    this.vaults = new VaultsService(apiKey, baseUrl, timeout, httpsAgent);
 
     this.agents = {
-      browserUse: new BrowserUseService(apiKey, baseUrl, timeout),
-      claudeComputerUse: new ClaudeComputerUseService(apiKey, baseUrl, timeout),
-      cua: new CuaService(apiKey, baseUrl, timeout),
-      hyperAgent: new HyperAgentService(apiKey, baseUrl, timeout),
-      geminiComputerUse: new GeminiComputerUseService(apiKey, baseUrl, timeout),
-      grokComputerUse: new GrokComputerUseService(apiKey, baseUrl, timeout),
-      metaComputerUse: new MetaComputerUseService(apiKey, baseUrl, timeout),
-      jevComputerUse: new JevComputerUseService(apiKey, baseUrl, timeout),
+      browserUse: new BrowserUseService(apiKey, baseUrl, timeout, httpsAgent),
+      claudeComputerUse: new ClaudeComputerUseService(apiKey, baseUrl, timeout, httpsAgent),
+      cua: new CuaService(apiKey, baseUrl, timeout, httpsAgent),
+      hyperAgent: new HyperAgentService(apiKey, baseUrl, timeout, httpsAgent),
+      geminiComputerUse: new GeminiComputerUseService(apiKey, baseUrl, timeout, httpsAgent),
+      grokComputerUse: new GrokComputerUseService(apiKey, baseUrl, timeout, httpsAgent),
+      metaComputerUse: new MetaComputerUseService(apiKey, baseUrl, timeout, httpsAgent),
+      jevComputerUse: new JevComputerUseService(apiKey, baseUrl, timeout, httpsAgent),
     };
   }
 }
