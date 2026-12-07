@@ -197,7 +197,7 @@ describe("declarative TLS policy resolution", () => {
     expect(client).toBeInstanceOf(HyperbrowserClient);
   });
 
-  test("detects Node env-proxy flags accurately via isNodeEnvProxyEnabled", () => {
+  test("detects Node env-proxy flags accurately via isNodeEnvProxyEnabled and quoted NODE_OPTIONS", () => {
     expect(isNodeEnvProxyEnabled({}, [])).toBe(false);
     expect(isNodeEnvProxyEnabled({ NODE_USE_ENV_PROXY: "0" }, [])).toBe(false);
     expect(isNodeEnvProxyEnabled({ NODE_USE_ENV_PROXY: "1" }, [])).toBe(true);
@@ -205,6 +205,12 @@ describe("declarative TLS policy resolution", () => {
     expect(
       isNodeEnvProxyEnabled({ NODE_OPTIONS: "--max-old-space-size=4096 --use-env-proxy" }, [])
     ).toBe(true);
+    expect(isNodeEnvProxyEnabled({ NODE_OPTIONS: '"--use-env-proxy"' }, [])).toBe(true);
+    expect(
+      isNodeEnvProxyEnabled({ NODE_OPTIONS: '--title="escaped \\" quote" "--use-env-proxy"' }, [])
+    ).toBe(true);
+    expect(isNodeEnvProxyEnabled({ NODE_OPTIONS: '--title="--use-env-proxy"' }, [])).toBe(false);
+    expect(isNodeEnvProxyEnabled({ NODE_OPTIONS: '"--use-env-proxy' }, [])).toBe(false);
     expect(isNodeEnvProxyEnabled({ NODE_OPTIONS: "--use-env-proxy-bogus" }, [])).toBe(false);
   });
 });
@@ -378,45 +384,72 @@ describe("TLS certificate & ServerHello telemetry helpers", () => {
     expect(JSON.stringify(event)).not.toContain("token");
   });
 
-  test("preserves explicit config.agent on http: URLs even when agent.protocol is https:", () => {
-    const proxyLikeHttpsProtocolAgent = new https.Agent();
-    expect((proxyLikeHttpsProtocolAgent as https.Agent & { protocol?: string }).protocol).toBe(
-      "https:"
-    );
-    const agentBaseStyleAgent = new http.Agent();
-    (agentBaseStyleAgent as http.Agent & { protocol?: string }).protocol = undefined;
+  test("validates config.agent protocol, normalizes legacy url.parse objects to WHATWG URL, and normalizes agent: true", () => {
+    const httpsOnlyAgent = new https.Agent();
+    const httpOnlyAgent = new http.Agent();
+    const dualProtocolProxyAgent = new http.Agent();
+    (dualProtocolProxyAgent as http.Agent & { protocol?: string }).protocol = undefined;
 
     try {
-      const withHttpsProto = createClientNetworkRuntime({ agent: proxyLikeHttpsProtocolAgent });
-      const selectedHttp = withHttpsProto.agentSelector(new URL("http://api.example.test/v1"));
-      expect(selectedHttp).toBeDefined();
-      expect((selectedHttp as { protocol?: string }).protocol).toBe("http:");
-      expect(withHttpsProto.agentSelector(new URL("https://api.example.test/v1"))).toBeDefined();
+      // Protocol-specific https.Agent succeeds on https: and rejects http: without spoofing .protocol
+      const withHttpsAgent = createClientNetworkRuntime({ agent: httpsOnlyAgent });
+      expect(() => withHttpsAgent.agentSelector(new URL("http://api.example.test/v1"))).toThrow(
+        /Incompatible config\.agent protocol "https:"/i
+      );
+      expect(withHttpsAgent.agentSelector(new URL("https://api.example.test/v1"))).toBeDefined();
 
-      const withAgentBase = createClientNetworkRuntime({ agent: agentBaseStyleAgent });
-      expect(withAgentBase.agentSelector(new URL("http://api.example.test/v1"))).toBe(
-        agentBaseStyleAgent
+      // Protocol-specific http.Agent succeeds on http: and rejects https: before any request is written
+      const withHttpAgent = createClientNetworkRuntime({ agent: httpOnlyAgent });
+      expect(withHttpAgent.agentSelector(new URL("http://api.example.test/v1"))).toBe(
+        httpOnlyAgent
+      );
+      expect(() => withHttpAgent.agentSelector(new URL("https://api.example.test/v1"))).toThrow(
+        /Incompatible config\.agent protocol "http:"/i
       );
 
-      const customHttpAgent = new http.Agent();
+      // Dual-protocol proxy agent (protocol === undefined) works on both http: and https:
+      const withDualAgent = createClientNetworkRuntime({ agent: dualProtocolProxyAgent });
+      expect(withDualAgent.agentSelector(new URL("http://api.example.test/v1"))).toBe(
+        dualProtocolProxyAgent
+      );
+      expect(withDualAgent.agentSelector(new URL("https://api.example.test/v1"))).toBeDefined();
+
+      // Legacy node-fetch url.parse object (no .searchParams) is converted to a WHATWG URL for selectors
+      const seenDirectFlags: boolean[] = [];
       const withSelector = createClientNetworkRuntime({
-        agent: (parsed) =>
-          parsed.protocol === "http:" ? customHttpAgent : proxyLikeHttpsProtocolAgent,
+        agent: (parsed) => {
+          expect(parsed).toBeInstanceOf(URL);
+          const isDirect = parsed.searchParams.get("direct") === "1";
+          seenDirectFlags.push(isDirect);
+          if (isDirect) {
+            return false;
+          }
+          return parsed.protocol === "http:" ? httpOnlyAgent : httpsOnlyAgent;
+        },
       });
-      expect(withSelector.agentSelector(new URL("http://api.example.test/v1"))).toBe(
-        customHttpAgent
-      );
+      const legacyHttpUrl = { href: "http://api.example.test/v1?direct=1", protocol: "http:" };
+      const legacyHttpsUrl = { href: "https://api.example.test/v1?direct=0", protocol: "https:" };
+      expect(withSelector.agentSelector(legacyHttpUrl)).toBe(false);
+      expect(withSelector.agentSelector(legacyHttpsUrl)).toBeDefined();
+      expect(seenDirectFlags).toEqual([true, false]);
 
+      // agent: false disables pooling consistently; runtime JS `true` normalizes to default selection
       const withFalse = createClientNetworkRuntime({ agent: false });
       expect(withFalse.agentSelector(new URL("http://api.example.test/v1"))).toBe(false);
-      const unpooledHttps = withFalse.agentSelector(new URL("https://api.example.test/v1"));
-      expect(typeof unpooledHttps).toBe("object");
+      expect(typeof withFalse.agentSelector(new URL("https://api.example.test/v1"))).toBe("object");
+
+      const withRuntimeTrue = createClientNetworkRuntime({ agent: true as any });
+      expect(withRuntimeTrue.agentSelector(new URL("http://api.example.test/v1"))).toBeUndefined();
+      expect(withRuntimeTrue.agentSelector(new URL("https://api.example.test/v1"))).toBe(
+        withRuntimeTrue.httpsAgent
+      );
 
       const defaultRuntime = createClientNetworkRuntime();
       expect(defaultRuntime.agentSelector(new URL("http://api.example.test/v1"))).toBeUndefined();
     } finally {
-      proxyLikeHttpsProtocolAgent.destroy();
-      agentBaseStyleAgent.destroy();
+      httpsOnlyAgent.destroy();
+      httpOnlyAgent.destroy();
+      dualProtocolProxyAgent.destroy();
     }
   });
 });

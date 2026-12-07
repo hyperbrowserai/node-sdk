@@ -113,7 +113,19 @@ const withHttpsServer = async <T>(
 ): Promise<T> => {
   const server = https.createServer(serverOptions, (req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, path: req.url, usage: 5, remaining: 95, limit: 100 }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        path: req.url,
+        usage: 5,
+        remaining: 95,
+        limit: 100,
+        sessions: [],
+        totalCount: 0,
+        page: 1,
+        perPage: 10,
+      })
+    );
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -320,6 +332,7 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
 
   test("catches async rejections from onTlsHandshake without failing requests or unhandled rejections", async () => {
     let unhandled: unknown = null;
+    let callbackInvocations = 0;
     const onUnhandled = (reason: unknown) => {
       unhandled = reason;
     };
@@ -331,6 +344,7 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
           policy: resolveTlsPolicy(),
           ca: ecCert.certPem,
           onTlsHandshake: async () => {
+            callbackInvocations += 1;
             throw new Error("async telemetry failure");
           },
         });
@@ -340,6 +354,7 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
           });
           expect(res.status).toBe(200);
           await new Promise((resolve) => setTimeout(resolve, 30));
+          expect(callbackInvocations).toBe(1);
           expect(unhandled).toBeNull();
         } finally {
           agent.destroy();
@@ -350,9 +365,11 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
     }
   });
 
-  test("applies TLS policy and telemetry across http:// -> https:// redirects and inherits https.globalAgent.options.ca", async () => {
+  test("applies TLS policy and telemetry across http:// -> https:// redirects and picks up rotated https.globalAgent.options.ca", async () => {
     const originalGlobalCa = https.globalAgent.options.ca;
-    https.globalAgent.options.ca = ecCert.certPem;
+    // Start with an unrelated RSA CA at client construction time, then rotate globalAgent.options.ca
+    // to ecCert BEFORE the request so dynamic global CA lookup and pool-key separation are verified.
+    https.globalAgent.options.ca = rsaCert.certPem;
 
     try {
       await withHttpsServer(
@@ -380,6 +397,10 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
               baseUrl: `http://127.0.0.1:${httpPort}`,
               onTlsHandshake: (event) => events.push(event),
             });
+
+            // Rotate global CA after client construction: must trust ecCert rather than stale rsaCert!
+            https.globalAgent.options.ca = ecCert.certPem;
+
             const credits = await client.team.getCreditInfo();
             expect(credits).toMatchObject({ usage: 5, remaining: 95 });
             expect(events).toHaveLength(1);
@@ -397,7 +418,7 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
     }
   });
 
-  test("preserves custom https.globalAgent instances while injecting TLS policy and handshake telemetry", async () => {
+  test("preserves custom https.globalAgent instances and deduplicates handshake telemetry across services", async () => {
     const originalGlobalAgent = https.globalAgent;
     const seenRequestOptions: Array<{
       minVersion?: unknown;
@@ -444,8 +465,9 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
 
           await client.team.getCreditInfo();
           await client.team.getCreditInfo();
+          await client.sessions.list();
 
-          expect(seenRequestOptions).toHaveLength(2);
+          expect(seenRequestOptions).toHaveLength(3);
           expect(seenRequestOptions[0]).toMatchObject({
             minVersion: "TLSv1.3",
             maxVersion: "TLSv1.3",
@@ -453,7 +475,7 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
               ? "X25519MLKEM768:X25519:P-256:P-384"
               : "X25519:P-256:P-384",
           });
-          // Pooled second request does not emit a duplicate handshake event
+          // Reusing the same keepAlive socket across both repeated and cross-service calls emits only once
           expect(events).toHaveLength(1);
           expect(events[0]!.tls_version).toBe("TLSv1.3");
           expect(events[0]!.key_exchange).toBe(runtimeSupportsMlkem ? "X25519MLKEM768" : "X25519");
@@ -464,6 +486,122 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
       https.globalAgent = originalGlobalAgent;
       customGlobal.destroy();
     }
+  });
+
+  test("enforces resolved TLS policy over conflicting custom config.agent TLS options and rejects plain http.Agent on https:", async () => {
+    const negotiatedOnServer: Array<string | null> = [];
+    const server = https.createServer({ key: ecCert.keyPem, cert: ecCert.certPem }, (req, res) => {
+      negotiatedOnServer.push((req.socket as tls.TLSSocket).getProtocol());
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ usage: 1, remaining: 99, limit: 100 }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    const downgradeAgent = new https.Agent({
+      keepAlive: false,
+      maxVersion: "TLSv1.2",
+      ca: ecCert.certPem,
+    });
+    const plainHttpAgent = new http.Agent();
+
+    try {
+      // Plain http.Agent on an https: destination is rejected before any TCP bytes reach the server
+      const badClient = new HyperbrowserClient({
+        apiKey: "hb_never_cleartext",
+        baseUrl: `https://127.0.0.1:${port}`,
+        agent: plainHttpAgent,
+      });
+      await expect(badClient.team.getCreditInfo()).rejects.toThrow(/config\.agent protocol/i);
+      expect(negotiatedOnServer).toHaveLength(0);
+
+      // Custom https.Agent with maxVersion: TLSv1.2 is governed by client's {"v1.3": "*"} policy -> negotiates TLSv1.3!
+      const strictClient = new HyperbrowserClient({
+        apiKey: "test-key",
+        baseUrl: `https://127.0.0.1:${port}`,
+        tlsPolicy: { "v1.3": "*" },
+        agent: downgradeAgent,
+      });
+      await strictClient.team.getCreditInfo();
+      expect(negotiatedOnServer).toEqual(["TLSv1.3"]);
+    } finally {
+      downgradeAgent.destroy();
+      plainHttpAgent.destroy();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // Against a TLS 1.2-only server: {"v1.3": "*"} with custom agent fails, while default policy succeeds with TLSv1.2
+    await withHttpsServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        minVersion: "TLSv1.2",
+        maxVersion: "TLSv1.2",
+      },
+      async (tls12Port) => {
+        const customAgent = new https.Agent({ keepAlive: false, ca: ecCert.certPem });
+        try {
+          const strict13Client = new HyperbrowserClient({
+            apiKey: "test-key",
+            baseUrl: `https://127.0.0.1:${tls12Port}`,
+            tlsPolicy: { "v1.3": "*" },
+            agent: customAgent,
+          });
+          await expect(strict13Client.team.getCreditInfo()).rejects.toThrow();
+
+          const events: TlsHandshakeEvent[] = [];
+          const defaultClient = new HyperbrowserClient({
+            apiKey: "test-key",
+            baseUrl: `https://127.0.0.1:${tls12Port}`,
+            agent: customAgent,
+            onTlsHandshake: (event) => events.push(event),
+          });
+          await defaultClient.team.getCreditInfo();
+          expect(events).toHaveLength(1);
+          expect(events[0]!.tls_version).toBe("TLSv1.2");
+        } finally {
+          customAgent.destroy();
+        }
+      }
+    );
+  });
+
+  test("preserves Node tls.connect(port, host, options) option precedence when telemetry is enabled", async () => {
+    await withHttpsServer({ key: ecCert.keyPem, cert: ecCert.certPem }, async (realPort) => {
+      class PositionalConnectAgent extends https.Agent {
+        createConnection(): net.Socket {
+          // Positional port 1 / host "invalid.invalid" must be overridden by options.port / options.host
+          return tls.connect(1, "invalid.invalid", {
+            port: realPort,
+            host: "127.0.0.1",
+            ca: ecCert.certPem,
+            servername: "localhost",
+          });
+        }
+      }
+
+      const posAgent = new PositionalConnectAgent({ keepAlive: false });
+      const events: TlsHandshakeEvent[] = [];
+      try {
+        const client = new HyperbrowserClient({
+          apiKey: "test-key",
+          baseUrl: `https://127.0.0.1:${realPort}`,
+          agent: posAgent,
+          onTlsHandshake: (e) => events.push(e),
+        });
+        const credits = await client.team.getCreditInfo();
+        expect(credits).toMatchObject({ usage: 5, remaining: 95 });
+        expect(events).toHaveLength(1);
+        expect(events[0]!.tls_version).toBe("TLSv1.3");
+      } finally {
+        posAgent.destroy();
+      }
+    });
   });
 
   test("default policy falls back cleanly to classical TLS 1.3 (X25519 / P-256) and ECDHE TLS 1.2", async () => {
@@ -796,7 +934,7 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
     }
   });
 
-  test("routes http: and http:->https: redirects through explicit proxy config.agent (protocol='https:') and reports X25519MLKEM768", async () => {
+  test("routes http: and http:->https: redirects through dual-protocol proxy config.agent + URL.searchParams selector and reports X25519MLKEM768", async () => {
     await withHttpsServer(
       {
         key: ecCert.keyPem,
@@ -809,7 +947,9 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
           if (req.headers["x-via-proxy"] !== "1") {
             directOriginHttpHits += 1;
           }
-          res.writeHead(302, { Location: `https://127.0.0.1:${httpsPort}${req.url ?? "/"}` });
+          res.writeHead(302, {
+            Location: `https://127.0.0.1:${httpsPort}${req.url ?? "/"}?redirected=1`,
+          });
           res.end();
         });
         await new Promise<void>((resolve, reject) => {
@@ -862,9 +1002,14 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
         const proxyAddr = proxyServer.address();
         const proxyPort = typeof proxyAddr === "object" && proxyAddr ? proxyAddr.port : 0;
 
-        // Custom proxy agent with protocol === "https:" (matching https-proxy-agent / proxy-agent)
-        // that tunnels https: via CONNECT and forwards http: via the HTTP proxy!
-        class DualHopProxyAgent extends https.Agent {
+        // Dual-protocol proxy agent with protocol === undefined (matching proxy-agent / agent-base)
+        // that forwards http: via HTTP proxy and tunnels https: via CONNECT!
+        class DualHopProxyAgent extends http.Agent {
+          constructor(opts?: http.AgentOptions) {
+            super(opts);
+            (this as http.Agent & { protocol?: string }).protocol = undefined;
+          }
+
           addRequest(req: http.ClientRequest, options: https.RequestOptions): void {
             const isHttps =
               options.protocol === "https:" ||
@@ -915,18 +1060,30 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
 
         const proxyAgent = new DualHopProxyAgent({ keepAlive: false });
         const events: TlsHandshakeEvent[] = [];
+        const selectorSeenHops: Array<{ protocol: string; redirected: string | null }> = [];
 
         try {
           const client = new HyperbrowserClient({
             apiKey: "hb_proxy_test_key",
             baseUrl: `http://127.0.0.1:${originHttpPort}`,
             timeout: 5_000,
-            agent: proxyAgent,
+            agent: (url) => {
+              expect(url).toBeInstanceOf(URL);
+              selectorSeenHops.push({
+                protocol: url.protocol,
+                redirected: url.searchParams.get("redirected"),
+              });
+              return proxyAgent;
+            },
             onTlsHandshake: (event) => events.push(event),
           });
 
           const credits = await client.team.getCreditInfo();
           expect(credits).toMatchObject({ usage: 5, remaining: 95 });
+          expect(selectorSeenHops).toEqual([
+            { protocol: "http:", redirected: null },
+            { protocol: "https:", redirected: "1" },
+          ]);
           expect(directOriginHttpHits).toBe(0);
           expect(proxyHttpRequests).toBe(1);
           expect(proxyConnectRequests).toBe(1);
@@ -1028,6 +1185,7 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
                 NODE_EXTRA_CA_CERTS: caPath,
                 NODE_USE_ENV_PROXY: "1",
                 HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+                https_proxy: `http://127.0.0.1:${proxyPort}`,
                 NO_PROXY: "",
                 no_proxy: "",
                 HYPERBROWSER_LOG_TLS: "1",

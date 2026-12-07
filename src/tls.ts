@@ -215,6 +215,52 @@ export const resolveLogTls = (
   return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 };
 
+/**
+ * Tokenizes `NODE_OPTIONS` following Node's `ParseNodeOptionsEnvVar` rules:
+ * splits on whitespace outside double quotes, strips unescaped `"`, and
+ * unescapes `\"` / `\x` sequences inside double quotes. Unclosed quotes yield
+ * an empty token list (matching Node rejecting malformed `NODE_OPTIONS`).
+ */
+export const tokenizeNodeOptions = (raw: string): string[] => {
+  const tokens: string[] = [];
+  let current = "";
+  let inToken = false;
+  let inQuotes = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (inQuotes && ch === "\\" && i + 1 < raw.length) {
+      i += 1;
+      current += raw[i]!;
+      inToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      inToken = true;
+      continue;
+    }
+    if (!inQuotes && (ch === " " || ch === "\t" || ch === "\r" || ch === "\n")) {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+
+  if (inQuotes) {
+    return [];
+  }
+  if (inToken) {
+    tokens.push(current);
+  }
+  return tokens;
+};
+
 export const isNodeEnvProxyEnabled = (
   env: NodeJS.ProcessEnv = process.env,
   execArgv: readonly string[] = process.execArgv
@@ -226,7 +272,10 @@ export const isNodeEnvProxyEnabled = (
     return true;
   }
   const nodeOptions = env["NODE_OPTIONS"];
-  if (typeof nodeOptions === "string" && /(?:^|\s)--use-env-proxy(?:\s|$)/.test(nodeOptions)) {
+  if (
+    typeof nodeOptions === "string" &&
+    tokenizeNodeOptions(nodeOptions).includes("--use-env-proxy")
+  ) {
     return true;
   }
   return false;
@@ -993,7 +1042,12 @@ interface ServerHelloCaptureState {
   keyShareGroup?: number;
 }
 
-const telemetryTlsConnectScope = new AsyncLocalStorage<boolean>();
+interface TlsConnectScopeContext {
+  captureTelemetry: boolean;
+  policy?: ResolvedTlsPolicy;
+}
+
+const tlsConnectScope = new AsyncLocalStorage<TlsConnectScopeContext>();
 const capturedSocketStates = new WeakMap<object, ServerHelloCaptureState>();
 let tlsConnectHookInstalled = false;
 
@@ -1112,20 +1166,21 @@ const normalizeTlsConnectArgs = (
   if (typeof args[0] === "object" && args[0] !== null) {
     options = { ...(args[0] as Record<string, unknown>) };
   } else if (typeof args[0] === "number") {
-    options.port = args[0];
     if (typeof args[1] === "string") {
-      options.host = args[1];
-      if (typeof args[2] === "object" && args[2] !== null) {
-        options = { ...(args[2] as Record<string, unknown>), port: args[0], host: args[1] };
-      }
+      options =
+        typeof args[2] === "object" && args[2] !== null
+          ? { port: args[0], host: args[1], ...(args[2] as Record<string, unknown>) }
+          : { port: args[0], host: args[1] };
     } else if (typeof args[1] === "object" && args[1] !== null) {
-      options = { ...(args[1] as Record<string, unknown>), port: args[0] };
+      options = { port: args[0], ...(args[1] as Record<string, unknown>) };
+    } else {
+      options = { port: args[0] };
     }
   } else if (typeof args[0] === "string") {
-    options.path = args[0];
-    if (typeof args[1] === "object" && args[1] !== null) {
-      options = { ...(args[1] as Record<string, unknown>), path: args[0] };
-    }
+    options =
+      typeof args[1] === "object" && args[1] !== null
+        ? { path: args[0], ...(args[1] as Record<string, unknown>) }
+        : { path: args[0] };
   } else {
     return null;
   }
@@ -1133,7 +1188,7 @@ const normalizeTlsConnectArgs = (
   return { options: options as tls.ConnectionOptions, callback };
 };
 
-const ensureTlsConnectTelemetryHook = (): void => {
+const ensureTlsConnectHook = (): void => {
   if (tlsConnectHookInstalled) {
     return;
   }
@@ -1141,7 +1196,8 @@ const ensureTlsConnectTelemetryHook = (): void => {
 
   const origTlsConnect = tls.connect;
   const hookedConnect = function (this: unknown, ...args: unknown[]): tls.TLSSocket {
-    if (!telemetryTlsConnectScope.getStore()) {
+    const scope = tlsConnectScope.getStore();
+    if (!scope) {
       return (origTlsConnect as (...a: unknown[]) => tls.TLSSocket).apply(this, args);
     }
 
@@ -1150,10 +1206,24 @@ const ensureTlsConnectTelemetryHook = (): void => {
       return (origTlsConnect as (...a: unknown[]) => tls.TLSSocket).apply(this, args);
     }
 
-    const { options: rawOpts, callback } = normalized;
+    const { callback } = normalized;
+    const rawOpts = scope.policy
+      ? {
+          ...normalized.options,
+          minVersion: scope.policy.minVersion,
+          maxVersion: scope.policy.maxVersion,
+          ciphers: scope.policy.ciphers,
+          ecdhCurve: scope.policy.ecdhCurve,
+        }
+      : normalized.options;
+
+    if (!scope.captureTelemetry) {
+      return callback ? origTlsConnect(rawOpts, callback) : origTlsConnect(rawOpts);
+    }
+
     const existingSocket = rawOpts.socket as UnderlyingDuplexSocket | undefined;
     if (existingSocket?.[kServerHelloState]) {
-      const sock = (origTlsConnect as (...a: unknown[]) => tls.TLSSocket).apply(this, args);
+      const sock = callback ? origTlsConnect(rawOpts, callback) : origTlsConnect(rawOpts);
       capturedSocketStates.set(sock, existingSocket[kServerHelloState]!);
       return sock;
     }
@@ -1301,22 +1371,75 @@ const observeTlsSocketHandshake = (
   }
 };
 
+type BaseAddRequest = (req: ClientRequest, options: unknown, ...rest: unknown[]) => unknown;
+
+const callSuperAddRequest = (
+  agent: https.Agent,
+  req: ClientRequest,
+  options: unknown,
+  ...rest: unknown[]
+): unknown =>
+  (https.Agent.prototype as unknown as { addRequest: BaseAddRequest }).addRequest.call(
+    agent,
+    req,
+    options,
+    ...rest
+  );
+
+const verifySocketSatisfiesPolicy = (
+  req: ClientRequest,
+  tlsSocket: tls.TLSSocket,
+  policy: ResolvedTlsPolicy
+): boolean => {
+  const protocol = typeof tlsSocket.getProtocol === "function" ? tlsSocket.getProtocol() : null;
+  if (
+    protocol !== null &&
+    ((protocol === "TLSv1.2" && !policy.tls12Enabled) ||
+      (protocol === "TLSv1.3" && !policy.tls13Enabled) ||
+      (protocol !== "TLSv1.2" && protocol !== "TLSv1.3"))
+  ) {
+    const err = new HyperbrowserError(
+      `Delegated HTTPS connection negotiated "${protocol}", which violates the configured TLS policy (${policy.minVersion}..${policy.maxVersion})`
+    );
+    tlsSocket.destroy(err);
+    req.destroy(err);
+    return false;
+  }
+
+  const cipherName =
+    typeof tlsSocket.getCipher === "function" ? tlsSocket.getCipher()?.name : undefined;
+  if (cipherName) {
+    const allowedCiphers = new Set(policy.ciphers.split(":").filter(Boolean));
+    if (!allowedCiphers.has(cipherName)) {
+      const err = new HyperbrowserError(
+        `Delegated HTTPS connection negotiated cipher "${cipherName}", which is not permitted by the configured TLS policy`
+      );
+      tlsSocket.destroy(err);
+      req.destroy(err);
+      return false;
+    }
+  }
+
+  return true;
+};
+
 export class HyperbrowserTlsAgent extends https.Agent {
   public readonly logTls: boolean;
   public readonly onTlsHandshake?: TlsHandshakeCallback;
   public readonly resolvedPolicy: ResolvedTlsPolicy;
   public readonly customAgent?: HyperbrowserAgentOption;
-  private readonly loggedSockets = new WeakSet<object>();
+  public readonly loggedSockets = new WeakSet<object>();
+  public readonly delegateCache = new WeakMap<HttpAgent, HttpAgent>();
+  public unpooledAgent?: HyperbrowserTlsAgent;
+  private readonly explicitCa?: tls.SecureContextOptions["ca"];
 
   constructor(options: CreateTlsAgentOptions = {}) {
     const policy = options.policy ?? resolveTlsPolicy();
-    const inheritedTls = extractGlobalAgentTlsDefaults();
     const envProxyOptions: Record<string, unknown> = isNodeEnvProxyEnabled()
       ? { proxyEnv: process.env }
       : {};
 
     super({
-      ...inheritedTls,
       ...envProxyOptions,
       keepAlive: options.keepAlive ?? true,
       minVersion: policy.minVersion,
@@ -1330,29 +1453,53 @@ export class HyperbrowserTlsAgent extends https.Agent {
     this.logTls = Boolean(options.logTls);
     this.onTlsHandshake = options.onTlsHandshake;
     this.customAgent = options.customAgent;
+    this.explicitCa = options.ca;
+  }
+
+  private mergeWithCurrentGlobalDefaults(options: unknown): Record<string, unknown> {
+    const currentGlobalDefaults = extractGlobalAgentTlsDefaults();
+    const base =
+      typeof options === "object" && options !== null ? (options as Record<string, unknown>) : {};
+    const proto =
+      typeof options === "object" && options !== null
+        ? Object.getPrototypeOf(options)
+        : Object.prototype;
+    return Object.assign(
+      Object.create(proto),
+      currentGlobalDefaults,
+      base,
+      this.explicitCa !== undefined ? { ca: this.explicitCa } : {}
+    ) as Record<string, unknown>;
+  }
+
+  addRequest(req: ClientRequest, options: unknown, ...rest: unknown[]): unknown {
+    let normalizedOptions = options;
+    if (typeof options === "string") {
+      normalizedOptions = {
+        host: options,
+        port: rest[0],
+        localAddress: rest[1],
+      };
+    }
+    const mergedOptions =
+      typeof normalizedOptions === "object" && normalizedOptions !== null
+        ? this.mergeWithCurrentGlobalDefaults(normalizedOptions)
+        : normalizedOptions;
+    return callSuperAddRequest(this, req, mergedOptions, ...rest);
   }
 
   createConnection(
     options: tls.ConnectionOptions,
     callback?: (err: Error | null, stream: net.Socket) => void
   ): net.Socket {
-    // Pick up any corporate CA / mTLS options added to https.globalAgent.options after construction.
-    const lateGlobalDefaults = extractGlobalAgentTlsDefaults();
-    let effectiveOptions: tls.ConnectionOptions = options;
-    if (Object.keys(lateGlobalDefaults).length > 0) {
-      const merged: Record<string, unknown> = {
-        ...lateGlobalDefaults,
-        ...(options as Record<string, unknown>),
-      };
-      effectiveOptions = merged as tls.ConnectionOptions;
-    }
+    const effectiveOptions = this.mergeWithCurrentGlobalDefaults(options) as tls.ConnectionOptions;
 
     const telemetryEnabled = this.logTls || Boolean(this.onTlsHandshake);
     if (!telemetryEnabled) {
       return callSuperCreateConnection(this, effectiveOptions, callback);
     }
 
-    ensureTlsConnectTelemetryHook();
+    ensureTlsConnectHook();
 
     const rawOpts = (effectiveOptions ?? {}) as tls.ConnectionOptions & {
       host?: string;
@@ -1379,7 +1526,7 @@ export class HyperbrowserTlsAgent extends https.Agent {
         }
       : undefined;
 
-    const returnedSocket = telemetryTlsConnectScope.run(true, () =>
+    const returnedSocket = tlsConnectScope.run({ captureTelemetry: true }, () =>
       callSuperCreateConnection(this, effectiveOptions, wrappedCallback)
     );
 
@@ -1398,16 +1545,15 @@ export class HyperbrowserTlsAgent extends https.Agent {
   }
 }
 
-const attachRequestSocketTelemetry = (
+const attachDelegatedRequestGuardsAndTelemetry = (
   req: ClientRequest,
   reqOptions: Record<string, unknown>,
+  policy: ResolvedTlsPolicy,
   loggedSockets: WeakSet<object>,
   logTls: boolean,
   onTlsHandshake?: TlsHandshakeCallback
 ): void => {
-  if (!logTls && !onTlsHandshake) {
-    return;
-  }
+  const telemetryEnabled = logTls || Boolean(onTlsHandshake);
   const host = sanitizeTelemetryHost(
     reqOptions["servername"] || reqOptions["hostname"] || reqOptions["host"]
   );
@@ -1415,17 +1561,35 @@ const attachRequestSocketTelemetry = (
   const port = rawPort !== undefined ? Number(rawPort) : undefined;
 
   req.once("socket", (socket: net.Socket) => {
-    observeTlsSocketHandshake(socket, host, port, loggedSockets, logTls, onTlsHandshake);
+    const tlsSocket = socket as tls.TLSSocket & { secureConnecting?: boolean };
+    if (tlsSocket.encrypted && tlsSocket.secureConnecting === false) {
+      if (!verifySocketSatisfiesPolicy(req, tlsSocket, policy)) {
+        return;
+      }
+      if (telemetryEnabled) {
+        observeTlsSocketHandshake(socket, host, port, loggedSockets, logTls, onTlsHandshake);
+      }
+      return;
+    }
+
+    if (typeof tlsSocket.once === "function") {
+      tlsSocket.once("secureConnect", () => {
+        if (!verifySocketSatisfiesPolicy(req, tlsSocket, policy)) {
+          return;
+        }
+        if (telemetryEnabled) {
+          observeTlsSocketHandshake(socket, host, port, loggedSockets, logTls, onTlsHandshake);
+        }
+      });
+    }
   });
 };
 
 const wrapDelegateHttpsAgent = (
   delegate: HttpAgent,
-  sourceAgent: HyperbrowserTlsAgent,
-  cache: WeakMap<HttpAgent, HttpAgent>,
-  loggedSockets: WeakSet<object>
+  sourceAgent: HyperbrowserTlsAgent
 ): HttpAgent => {
-  const existing = cache.get(delegate);
+  const existing = sourceAgent.delegateCache.get(delegate);
   if (existing) {
     return existing;
   }
@@ -1445,10 +1609,11 @@ const wrapDelegateHttpsAgent = (
               ciphers: policy.ciphers,
               ecdhCurve: policy.ecdhCurve,
             });
-            attachRequestSocketTelemetry(
+            attachDelegatedRequestGuardsAndTelemetry(
               req,
               mergedOptions as Record<string, unknown>,
-              loggedSockets,
+              policy,
+              sourceAgent.loggedSockets,
               sourceAgent.logTls,
               sourceAgent.onTlsHandshake
             );
@@ -1461,11 +1626,11 @@ const wrapDelegateHttpsAgent = (
               }
             ).addRequest(req, mergedOptions, ...rest);
 
-          if (telemetryEnabled) {
-            ensureTlsConnectTelemetryHook();
-            return telemetryTlsConnectScope.run(true, invokeAddRequest);
-          }
-          return invokeAddRequest();
+          ensureTlsConnectHook();
+          return tlsConnectScope.run(
+            { policy, captureTelemetry: telemetryEnabled },
+            invokeAddRequest
+          );
         };
       }
       const value = Reflect.get(target, prop, target);
@@ -1473,86 +1638,73 @@ const wrapDelegateHttpsAgent = (
     },
   });
 
-  cache.set(delegate, wrapped);
+  sourceAgent.delegateCache.set(delegate, wrapped);
   return wrapped;
 };
 
-const wrapMismatchedProtocolAgent = (
-  delegate: HttpAgent,
-  expectedProtocol: string,
-  cache: WeakMap<HttpAgent, Map<string, HttpAgent>>
-): HttpAgent => {
-  const delegateProtocol = (delegate as { protocol?: string }).protocol;
-  if (!delegateProtocol || delegateProtocol === expectedProtocol) {
-    return delegate;
+const assertCompatibleAgentProtocol = (agent: HttpAgent, destinationProtocol: string): void => {
+  const agentProtocol = (agent as { protocol?: unknown }).protocol;
+  if (
+    typeof agentProtocol === "string" &&
+    agentProtocol.length > 0 &&
+    agentProtocol !== destinationProtocol
+  ) {
+    throw new HyperbrowserError(
+      `Incompatible config.agent protocol "${agentProtocol}" for "${destinationProtocol}" destination; pass a matching protocol agent, a dual-protocol proxy agent (protocol: undefined), or an agent selector (url: URL) => Agent`
+    );
   }
-
-  let byProtocol = cache.get(delegate);
-  if (!byProtocol) {
-    byProtocol = new Map<string, HttpAgent>();
-    cache.set(delegate, byProtocol);
-  }
-  const existing = byProtocol.get(expectedProtocol);
-  if (existing) {
-    return existing;
-  }
-
-  const adapted = new Proxy(delegate, {
-    get(target, prop) {
-      if (prop === "protocol") {
-        return expectedProtocol;
-      }
-      if (prop === "defaultPort" && expectedProtocol === "http:") {
-        return 80;
-      }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  byProtocol.set(expectedProtocol, adapted);
-  return adapted;
 };
 
-export type FetchAgentSelector = (parsedUrl: URL) => HttpAgent | boolean | undefined;
+const toWhatwgUrl = (input: URL | { href?: string } | string): URL => {
+  if (input instanceof URL) {
+    return input;
+  }
+  if (typeof input === "string") {
+    return new URL(input);
+  }
+  if (input && typeof input.href === "string") {
+    return new URL(input.href);
+  }
+  throw new HyperbrowserError("Invalid request URL passed to agent selector");
+};
+
+export type FetchAgentSelector = (
+  parsedUrl: URL | { href: string; protocol?: string }
+) => HttpAgent | false | undefined;
 
 export const createTlsAgent = (options: CreateTlsAgentOptions = {}): HyperbrowserTlsAgent =>
   new HyperbrowserTlsAgent(options);
 
 export const createAgentSelector = (httpsAgent: https.Agent): FetchAgentSelector => {
   if (!(httpsAgent instanceof HyperbrowserTlsAgent)) {
-    return (parsedUrl: URL) => (parsedUrl.protocol === "https:" ? httpsAgent : undefined);
+    return (rawParsedUrl) => {
+      const parsedUrl = toWhatwgUrl(rawParsedUrl);
+      return parsedUrl.protocol === "https:" ? httpsAgent : undefined;
+    };
   }
 
-  const delegateCache = new WeakMap<HttpAgent, HttpAgent>();
-  const protocolCache = new WeakMap<HttpAgent, Map<string, HttpAgent>>();
-  const loggedSockets = new WeakSet<object>();
-  let unpooledAgent: HyperbrowserTlsAgent | undefined;
-
-  const selectForHttps = (parsedUrl: URL): HttpAgent | boolean | undefined => {
+  const selectForHttps = (parsedUrl: URL): HttpAgent | false | undefined => {
     if (httpsAgent.customAgent !== undefined) {
       const resolved =
         typeof httpsAgent.customAgent === "function"
           ? httpsAgent.customAgent(parsedUrl)
           : httpsAgent.customAgent;
       if (resolved === false) {
-        unpooledAgent ??= new HyperbrowserTlsAgent({
+        httpsAgent.unpooledAgent ??= new HyperbrowserTlsAgent({
           policy: httpsAgent.resolvedPolicy,
           logTls: httpsAgent.logTls,
           onTlsHandshake: httpsAgent.onTlsHandshake,
           keepAlive: false,
         });
-        return unpooledAgent;
+        return httpsAgent.unpooledAgent;
       }
       if (typeof resolved === "object" && resolved !== null) {
+        assertCompatibleAgentProtocol(resolved, "https:");
         return resolved instanceof HyperbrowserTlsAgent
           ? resolved
-          : wrapDelegateHttpsAgent(
-              wrapMismatchedProtocolAgent(resolved, "https:", protocolCache),
-              httpsAgent,
-              delegateCache,
-              loggedSockets
-            );
+          : wrapDelegateHttpsAgent(resolved, httpsAgent);
       }
+      // `undefined` or runtime JS `true` falls through to default HTTPS selection.
     }
 
     const currentGlobal = https.globalAgent as unknown as HttpAgent | undefined;
@@ -1561,18 +1713,15 @@ export const createAgentSelector = (httpsAgent: https.Agent): FetchAgentSelector
       !isStandardHttpsGlobalAgent(currentGlobal) &&
       !(currentGlobal instanceof HyperbrowserTlsAgent)
     ) {
-      return wrapDelegateHttpsAgent(
-        wrapMismatchedProtocolAgent(currentGlobal, "https:", protocolCache),
-        httpsAgent,
-        delegateCache,
-        loggedSockets
-      );
+      assertCompatibleAgentProtocol(currentGlobal, "https:");
+      return wrapDelegateHttpsAgent(currentGlobal, httpsAgent);
     }
 
     return httpsAgent;
   };
 
-  return (parsedUrl: URL) => {
+  return (rawParsedUrl) => {
+    const parsedUrl = toWhatwgUrl(rawParsedUrl);
     if (parsedUrl.protocol === "https:") {
       return selectForHttps(parsedUrl);
     }
@@ -1581,10 +1730,16 @@ export const createAgentSelector = (httpsAgent: https.Agent): FetchAgentSelector
         typeof httpsAgent.customAgent === "function"
           ? httpsAgent.customAgent(parsedUrl)
           : httpsAgent.customAgent;
-      if (typeof resolved === "object" && resolved !== null) {
-        return wrapMismatchedProtocolAgent(resolved, parsedUrl.protocol, protocolCache);
+      if ((resolved as unknown) === true || resolved === undefined) {
+        return undefined;
       }
-      return resolved;
+      if (resolved === false) {
+        return false;
+      }
+      if (typeof resolved === "object" && resolved !== null) {
+        assertCompatibleAgentProtocol(resolved, parsedUrl.protocol);
+        return resolved;
+      }
     }
     return undefined;
   };

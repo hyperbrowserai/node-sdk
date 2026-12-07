@@ -33,8 +33,8 @@ export type TlsHandshakeCallback = (event: TlsHandshakeEvent) => unknown;
 
 export type HyperbrowserAgentOption =
   | HttpAgent
-  | boolean
-  | ((parsedUrl: URL) => HttpAgent | boolean | undefined);
+  | false
+  | ((parsedUrl: URL) => HttpAgent | false | undefined);
 
 export interface HyperbrowserConfig {
   apiKey?: string;
