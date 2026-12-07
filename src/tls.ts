@@ -1060,28 +1060,35 @@ interface TlsConnectScopeContext {
   policy?: ResolvedTlsPolicy;
 }
 
+interface ValidatedSessionInfo {
+  protocol: string;
+  cipherName: string;
+  group: string;
+}
+
 const tlsConnectScope = new AsyncLocalStorage<TlsConnectScopeContext>();
 const capturedSocketStates = new WeakMap<object, ServerHelloCaptureState>();
-const validatedSocketGroups = new WeakMap<object, string | null>();
-const validatedSessionGroups = new Map<string, string>();
+const validatedSocketGroups = new WeakMap<object, string>();
+const sessionListenerAttachedSockets = new WeakSet<object>();
+const validatedSessionInfo = new Map<string, ValidatedSessionInfo>();
 const MAX_VALIDATED_SESSIONS = 512;
 let tlsConnectHookInstalled = false;
 
-const recordValidatedSessionGroup = (sessionBuf: unknown, group: string): void => {
+const recordValidatedSessionInfo = (sessionBuf: unknown, info: ValidatedSessionInfo): void => {
   if (!Buffer.isBuffer(sessionBuf) || sessionBuf.length === 0) {
     return;
   }
   const key = crypto.createHash("sha256").update(sessionBuf).digest("hex");
-  if (!validatedSessionGroups.has(key) && validatedSessionGroups.size >= MAX_VALIDATED_SESSIONS) {
-    const oldest = validatedSessionGroups.keys().next().value;
+  if (!validatedSessionInfo.has(key) && validatedSessionInfo.size >= MAX_VALIDATED_SESSIONS) {
+    const oldest = validatedSessionInfo.keys().next().value;
     if (oldest !== undefined) {
-      validatedSessionGroups.delete(oldest);
+      validatedSessionInfo.delete(oldest);
     }
   }
-  validatedSessionGroups.set(key, group);
+  validatedSessionInfo.set(key, info);
 };
 
-const lookupValidatedSessionGroup = (tlsSocket: tls.TLSSocket): string | null => {
+const lookupValidatedSessionInfo = (tlsSocket: tls.TLSSocket): ValidatedSessionInfo | null => {
   if (typeof tlsSocket.getSession !== "function") {
     return null;
   }
@@ -1090,7 +1097,7 @@ const lookupValidatedSessionGroup = (tlsSocket: tls.TLSSocket): string | null =>
     return null;
   }
   const key = crypto.createHash("sha256").update(sessionBuf).digest("hex");
-  return validatedSessionGroups.get(key) ?? null;
+  return validatedSessionInfo.get(key) ?? null;
 };
 
 const evaluateSocketPolicyViolation = (
@@ -1132,40 +1139,55 @@ const evaluateSocketPolicyViolation = (
     keyExchange = validatedSocketGroups.get(tlsSocket) ?? null;
   }
   if (keyExchange === null && isReused) {
-    keyExchange = lookupValidatedSessionGroup(tlsSocket);
+    const recorded = lookupValidatedSessionInfo(tlsSocket);
+    if (recorded && recorded.protocol === protocol) {
+      keyExchange = recorded.group;
+    }
   }
 
-  if (keyExchange !== null) {
-    if (!allowedGroups.includes(keyExchange)) {
-      return new HyperbrowserError(
-        `Delegated HTTPS connection negotiated key-exchange group "${keyExchange}", which is not permitted by the configured TLS policy ([${allowedGroups.join(", ")}])`
-      );
-    }
-    validatedSocketGroups.set(tlsSocket, keyExchange);
-    if (typeof tlsSocket.getSession === "function") {
-      recordValidatedSessionGroup(tlsSocket.getSession(), keyExchange);
-    }
-    if (typeof tlsSocket.once === "function") {
-      tlsSocket.once("session", (sessionBuf: Buffer) => {
-        recordValidatedSessionGroup(sessionBuf, keyExchange!);
-      });
-    }
-    return null;
+  if (keyExchange === null) {
+    return new HyperbrowserError(
+      `Delegated HTTPS connection could not verify negotiated key-exchange group${
+        isReused ? " for resumed TLS session" : ""
+      } against the configured TLS policy ([${allowedGroups.join(", ")}])`
+    );
   }
 
-  const hasExplicitPin =
-    protocol === "TLSv1.3"
-      ? Boolean(policy.tls13HasExplicitGroups)
-      : Boolean(policy.tls12HasExplicitGroups);
-
-  if (isReused && protocol === "TLSv1.2" && !hasExplicitPin) {
-    validatedSocketGroups.set(tlsSocket, null);
-    return null;
+  if (!allowedGroups.includes(keyExchange)) {
+    return new HyperbrowserError(
+      `Delegated HTTPS connection negotiated key-exchange group "${keyExchange}", which is not permitted by the configured TLS policy ([${allowedGroups.join(", ")}])`
+    );
   }
 
-  return new HyperbrowserError(
-    `Delegated HTTPS connection could not verify negotiated key-exchange group against the configured TLS policy ([${allowedGroups.join(", ")}])`
-  );
+  validatedSocketGroups.set(tlsSocket, keyExchange);
+  const verifiedInfo: ValidatedSessionInfo = {
+    protocol,
+    cipherName,
+    group: keyExchange,
+  };
+  if (typeof tlsSocket.getSession === "function") {
+    recordValidatedSessionInfo(tlsSocket.getSession(), verifiedInfo);
+  }
+  if (typeof tlsSocket.on === "function" && !sessionListenerAttachedSockets.has(tlsSocket)) {
+    sessionListenerAttachedSockets.add(tlsSocket);
+    const onSession = (sessionBuf: Buffer) => {
+      if (!tlsSocket.destroyed) {
+        const latestGroup = validatedSocketGroups.get(tlsSocket);
+        if (latestGroup) {
+          recordValidatedSessionInfo(sessionBuf, {
+            protocol,
+            cipherName,
+            group: latestGroup,
+          });
+        }
+      }
+    };
+    tlsSocket.on("session", onSession);
+    tlsSocket.once("free", () => {
+      tlsSocket.removeListener("session", onSession);
+    });
+  }
+  return null;
 };
 
 type UnderlyingDuplexSocket = Duplex & {

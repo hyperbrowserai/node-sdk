@@ -1457,4 +1457,224 @@ describe("SDK TLS policy & handshake telemetry on loopback", () => {
       await new Promise<void>((resolve) => rsaServer.close(() => resolve()));
     }
   });
+
+  test("does not leak session listeners or emit MaxListenersExceededWarning across 20 pooled delegated requests", async () => {
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => {
+      warnings.push(warning);
+    };
+    process.on("warning", onWarning);
+
+    let capturedSocket: tls.TLSSocket | undefined;
+    class InspectableKeepAliveAgent extends https.Agent {
+      createConnection(
+        options: tls.ConnectionOptions,
+        callback?: (err: Error | null, stream: net.Socket) => void
+      ): net.Socket {
+        const sock = (
+          https.Agent.prototype as unknown as {
+            createConnection: (
+              o: tls.ConnectionOptions,
+              cb?: (err: Error | null, stream: net.Socket) => void
+            ) => net.Socket;
+          }
+        ).createConnection.call(this, options, callback);
+        capturedSocket = sock as tls.TLSSocket;
+        return sock;
+      }
+    }
+
+    try {
+      await withHttpsServer({ key: ecCert.keyPem, cert: ecCert.certPem }, async (port) => {
+        const pooledAgent = new InspectableKeepAliveAgent({
+          keepAlive: true,
+          maxSockets: 1,
+          ca: ecCert.certPem,
+        });
+        try {
+          const client = new HyperbrowserClient({
+            apiKey: "test-key",
+            baseUrl: `https://127.0.0.1:${port}`,
+            agent: pooledAgent,
+          });
+          for (let i = 0; i < 20; i += 1) {
+            await client.team.getCreditInfo();
+          }
+          await new Promise((r) => setTimeout(r, 20));
+          expect(capturedSocket).toBeDefined();
+          expect(capturedSocket!.listenerCount("session")).toBeLessThanOrEqual(1);
+          expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toHaveLength(0);
+        } finally {
+          pooledAgent.destroy();
+        }
+      });
+    } finally {
+      process.off("warning", onWarning);
+    }
+  });
+
+  test("TLS 1.2 session resumption rejects external/unverified P-521 sessions under default policy and enforces recorded group on SDK-validated sessions", async () => {
+    let serverPlaintextBytes = 0;
+    let serverRequests = 0;
+
+    const tls12Server = https.createServer(
+      {
+        key: ecCert.keyPem,
+        cert: ecCert.certPem,
+        minVersion: "TLSv1.2",
+        maxVersion: "TLSv1.2",
+        // Include prime256v1 (for ECDSA cert), X25519, and P-521 (secp521r1) so external client can negotiate P-521
+        ecdhCurve: "P-521:P-256:X25519",
+      },
+      (_req, res) => {
+        serverRequests += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ usage: 2, remaining: 98, limit: 100 }));
+      }
+    );
+    tls12Server.on("secureConnection", (tlsSock) => {
+      tlsSock.on("data", (chunk: Buffer) => {
+        serverPlaintextBytes += chunk.length;
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      tls12Server.once("error", reject);
+      tls12Server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = tls12Server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      // 1. Negotiate a TLS 1.2 session on P-521 OUTSIDE the SDK (with keepAlive: true so singleUse is false)
+      const externalP521Session = await new Promise<Buffer>((resolve, reject) => {
+        const connectOpts = {
+          host: "127.0.0.1",
+          port,
+          keepAlive: true,
+          minVersion: "TLSv1.2",
+          maxVersion: "TLSv1.2",
+          ecdhCurve: "P-521:P-256",
+          ca: ecCert.certPem,
+          servername: "localhost",
+        } as tls.ConnectionOptions;
+        const sock = tls.connect(connectOpts, () => {
+          expect(sock.getProtocol()).toBe("TLSv1.2");
+          expect(sock.getEphemeralKeyInfo()).toMatchObject({ name: "secp521r1" });
+          const sess = sock.getSession();
+          sock.end();
+          if (!sess) {
+            reject(new Error("Expected TLS 1.2 session buffer"));
+            return;
+          }
+          resolve(sess);
+        });
+        sock.on("error", reject);
+      });
+
+      const bytesBeforeExternalResume = serverPlaintextBytes;
+      const reqsBeforeExternalResume = serverRequests;
+      let externalResumeWasReused = false;
+
+      // Custom agent that resumes the external P-521 session under the default {"v1.2":"*","v1.3":"*"} policy
+      class ExternalSessionResumeAgent extends https.Agent {
+        createConnection(options: tls.ConnectionOptions): net.Socket {
+          const resumeOpts = {
+            ...options,
+            keepAlive: true,
+            servername: "localhost",
+            session: externalP521Session,
+            secureContext: tls.createSecureContext({
+              minVersion: "TLSv1.2",
+              maxVersion: "TLSv1.2",
+              ca: ecCert.certPem,
+            }),
+          } as tls.ConnectionOptions;
+          const sock = tls.connect(resumeOpts);
+          sock.prependOnceListener("secureConnect", () => {
+            externalResumeWasReused = sock.isSessionReused();
+          });
+          return sock;
+        }
+      }
+      const externalResumeAgent = new ExternalSessionResumeAgent({ keepAlive: false });
+      try {
+        const defaultPolicyClient = new HyperbrowserClient({
+          apiKey: "hb_secret_never_on_p521_resume",
+          baseUrl: `https://127.0.0.1:${port}`,
+          agent: externalResumeAgent,
+        });
+        await expect(defaultPolicyClient.team.getCreditInfo()).rejects.toThrow(
+          /could not verify negotiated key-exchange group for resumed TLS session/i
+        );
+        await new Promise((r) => setTimeout(r, 25));
+        expect(externalResumeWasReused).toBe(true);
+        expect(serverRequests).toBe(reqsBeforeExternalResume);
+        expect(serverPlaintextBytes).toBe(bytesBeforeExternalResume);
+      } finally {
+        externalResumeAgent.destroy();
+      }
+
+      // 2. Negotiate a compliant P-256 TLS 1.2 session INSIDE the SDK via a session-caching custom agent:
+      //    - Resumption succeeds under compatible policy ({"v1.2": "*", "v1.3": "*"} or {"v1.2": ["P-256"]})
+      //    - Resumption fails closed with 0 HTTP bytes if reused by a stricter client pinning {"v1.2": ["X25519"]}!
+      let observedResumedHandshake = false;
+      class SharedSessionCacheAgent extends https.Agent {
+        getName(): string {
+          return "shared-tls12-session-key";
+        }
+      }
+      const sdkSessionCachingAgent = new SharedSessionCacheAgent({
+        keepAlive: false,
+        maxCachedSessions: 10,
+        secureContext: tls.createSecureContext({
+          minVersion: "TLSv1.2",
+          maxVersion: "TLSv1.2",
+          ecdhCurve: "P-256",
+          ca: ecCert.certPem,
+        }),
+      });
+      try {
+        const compatibleClient = new HyperbrowserClient({
+          apiKey: "test-key",
+          baseUrl: `https://127.0.0.1:${port}`,
+          tlsPolicy: { "v1.2": ["P-256"] },
+          agent: sdkSessionCachingAgent,
+          onTlsHandshake: (event) => {
+            if (event.session_reused) {
+              observedResumedHandshake = true;
+            }
+          },
+        });
+
+        // Request 1: full P-256 TLS 1.2 handshake (records session -> P-256)
+        await expect(compatibleClient.team.getCreditInfo()).resolves.toMatchObject({ usage: 2 });
+        // Request 2: resumed P-256 TLS 1.2 handshake (looks up recorded P-256 group -> allowed!)
+        await expect(compatibleClient.team.getCreditInfo()).resolves.toMatchObject({ usage: 2 });
+        expect(observedResumedHandshake).toBe(true);
+
+        const bytesBeforeStrictMismatch = serverPlaintextBytes;
+        const reqsBeforeStrictMismatch = serverRequests;
+
+        // Request 3: stricter client pinning {"v1.2": ["X25519"]} tries to reuse that cached P-256 session -> fails closed!
+        const x25519OnlyTls12Client = new HyperbrowserClient({
+          apiKey: "hb_secret_never_sent",
+          baseUrl: `https://127.0.0.1:${port}`,
+          tlsPolicy: { "v1.2": ["X25519"] },
+          agent: sdkSessionCachingAgent,
+        });
+        await expect(x25519OnlyTls12Client.team.getCreditInfo()).rejects.toThrow(
+          /negotiated key-exchange group "P-256"/i
+        );
+        await new Promise((r) => setTimeout(r, 25));
+        expect(serverRequests).toBe(reqsBeforeStrictMismatch);
+        expect(serverPlaintextBytes).toBe(bytesBeforeStrictMismatch);
+      } finally {
+        sdkSessionCachingAgent.destroy();
+      }
+    } finally {
+      tls12Server.closeAllConnections?.();
+      await new Promise<void>((resolve) => tls12Server.close(() => resolve()));
+    }
+  });
 });
