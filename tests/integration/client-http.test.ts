@@ -524,7 +524,7 @@ describe("client HTTP integration", () => {
     ]);
   });
 
-  test.each(["muse-spark-1.3", "muse-wonder-1.0"] as const)(
+  test.each(["muse-spark-1.3", "muse-wonder-1.0", "muse-ember-1.1"] as const)(
     "Meta Computer Use starts, polls, reads, and stops a %s task",
     async (llm) => {
       const server = await startServer(llm);

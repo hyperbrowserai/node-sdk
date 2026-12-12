@@ -162,7 +162,8 @@ export type MetaComputerUseLlm =
   | "muse-spark-1.1"
   | "muse-spark-1.2"
   | "muse-spark-1.3"
-  | "muse-wonder-1.0";
+  | "muse-wonder-1.0"
+  | "muse-ember-1.1";
 
 export type MetaReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
