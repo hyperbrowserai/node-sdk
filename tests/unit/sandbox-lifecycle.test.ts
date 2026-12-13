@@ -42,7 +42,7 @@ const wireSandboxDetail = (overrides: Record<string, unknown> = {}): Record<stri
 
 describe("sandbox lifecycle timeouts, keepalive, pause, and resume", () => {
   test("create forwards idleTimeoutMinutes and onTimeout and exposes lifecycle getters", async () => {
-    const service = new SandboxesService("test-key", "https://api.example.com");
+    const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
     const requestMock = vi
       .spyOn(
         service as unknown as {
@@ -117,7 +117,7 @@ describe("sandbox lifecycle timeouts, keepalive, pause, and resume", () => {
       wireSandboxDetail({ id: "sbx_456", timeoutMinutes: 120, idleTimeoutMinutes: 30 }),
     ];
 
-    const service = new SandboxesService("test-key", "https://api.example.com");
+    const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
     const requestMock = vi
       .spyOn(
         service as unknown as {
