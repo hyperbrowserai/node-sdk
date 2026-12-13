@@ -66,6 +66,12 @@ import {
   SandboxMemorySnapshotResult,
   SandboxNetworkPolicyPatch,
   SandboxNetworkUpdateResult,
+  SandboxOnTimeout,
+  SandboxTimeoutUpdateParams,
+  SandboxTimeoutUpdateResult,
+  SandboxKeepaliveResult,
+  SandboxPauseResult,
+  SandboxResumeParams,
   SandboxProcessResult,
   SandboxImageDeleteResult,
   SandboxSnapshotDeleteResult,
@@ -111,6 +117,10 @@ const normalizeSandbox = (sandbox: WireSandbox): Sandbox => {
     proxyDataConsumed: optionalInteger(rest.proxyDataConsumed),
     proxyBytesUsed: optionalInteger(rest.proxyBytesUsed),
     timeoutMinutes: optionalInteger(rest.timeoutMinutes),
+    expiresAt: optionalInteger(rest.expiresAt),
+    idleTimeoutMinutes: optionalInteger(rest.idleTimeoutMinutes),
+    onTimeout: rest.onTimeout,
+    pausedSnapshotId: rest.pausedSnapshotId,
     creditsUsed: optionalNumber(rest.creditsUsed) ?? null,
     exposedPorts: rest.exposedPorts ?? [],
     containsSecrets: rest.containsSecrets ?? false,
@@ -178,6 +188,8 @@ const serializeCreateSandboxParams = (params: CreateSandboxParams): Record<strin
       exposedPorts: params.exposedPorts,
       mounts: params.mounts,
       timeoutMinutes: params.timeoutMinutes,
+      idleTimeoutMinutes: params.idleTimeoutMinutes,
+      onTimeout: params.onTimeout,
       vcpus: params.cpu,
       memMiB: params.memoryMiB,
       diskSizeMiB: params.diskMiB,
@@ -230,6 +242,8 @@ const serializeCreateSandboxParams = (params: CreateSandboxParams): Record<strin
     exposedPorts: snapshotParams.exposedPorts,
     mounts: snapshotParams.mounts,
     timeoutMinutes: snapshotParams.timeoutMinutes,
+    idleTimeoutMinutes: snapshotParams.idleTimeoutMinutes,
+    onTimeout: snapshotParams.onTimeout,
     allowInternetAccess: snapshotParams.allowInternetAccess,
     allowOut: snapshotParams.allowOut,
     denyOut: snapshotParams.denyOut,
@@ -423,6 +437,22 @@ export class SandboxHandle {
     return this.detail.timeoutMinutes;
   }
 
+  get expiresAt(): number | null | undefined {
+    return this.detail.expiresAt;
+  }
+
+  get idleTimeoutMinutes(): number | null | undefined {
+    return this.detail.idleTimeoutMinutes;
+  }
+
+  get onTimeout(): SandboxOnTimeout | null | undefined {
+    return this.detail.onTimeout;
+  }
+
+  get pausedSnapshotId(): string | null | undefined {
+    return this.detail.pausedSnapshotId;
+  }
+
   get exposedPorts(): SandboxExposeResult[] {
     return (this.detail.exposedPorts ?? []).map((entry) => ({ ...entry }));
   }
@@ -455,6 +485,61 @@ export class SandboxHandle {
     const response = await this.service.stop(this.id);
     this.clearRuntimeSession("closed");
     return response;
+  }
+
+  async extendTimeout(durationMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    const result = await this.service.extendTimeout(this.id, durationMinutes);
+    this.detail = {
+      ...this.detail,
+      timeoutMinutes: result.timeoutMinutes,
+      expiresAt: result.expiresAt,
+      idleTimeoutMinutes: result.idleTimeoutMinutes,
+    };
+    return result;
+  }
+
+  async setTimeout(timeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    const result = await this.service.setTimeout(this.id, timeoutMinutes);
+    this.detail = {
+      ...this.detail,
+      timeoutMinutes: result.timeoutMinutes,
+      expiresAt: result.expiresAt,
+      idleTimeoutMinutes: result.idleTimeoutMinutes,
+    };
+    return result;
+  }
+
+  async setIdleTimeout(idleTimeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    const result = await this.service.updateTimeout(this.id, { idleTimeoutMinutes });
+    this.detail = {
+      ...this.detail,
+      timeoutMinutes: result.timeoutMinutes,
+      expiresAt: result.expiresAt,
+      idleTimeoutMinutes: result.idleTimeoutMinutes,
+    };
+    return result;
+  }
+
+  async refreshActivity(): Promise<SandboxKeepaliveResult> {
+    const result = await this.service.refreshActivity(this.id);
+    if (result.expiresAt !== undefined) {
+      this.detail = {
+        ...this.detail,
+        expiresAt: result.expiresAt,
+        idleTimeoutMinutes: result.idleTimeoutMinutes,
+      };
+    }
+    return result;
+  }
+
+  async pause(): Promise<SandboxPauseResult> {
+    const result = await this.service.pause(this.id);
+    this.detail = {
+      ...this.detail,
+      pausedSnapshotId: result.snapshotId,
+    };
+    this.clearRuntimeSession("closed");
+    return result;
   }
 
   async createMemorySnapshot(
@@ -1439,6 +1524,74 @@ export class SandboxesService extends BaseService {
         throw error;
       }
       throw new HyperbrowserError(`Failed to update network policy for sandbox ${id}`);
+    }
+  }
+
+  async extendTimeout(id: string, durationMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    return this.updateTimeout(id, { durationMinutes });
+  }
+
+  async setTimeout(id: string, timeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    return this.updateTimeout(id, { timeoutMinutes });
+  }
+
+  async updateTimeout(
+    id: string,
+    params: SandboxTimeoutUpdateParams
+  ): Promise<SandboxTimeoutUpdateResult> {
+    try {
+      return await this.request<SandboxTimeoutUpdateResult>(`/sandbox/${id}/timeout`, {
+        method: "PATCH",
+        body: JSON.stringify(params),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to update timeout for sandbox ${id}`);
+    }
+  }
+
+  async refreshActivity(id: string): Promise<SandboxKeepaliveResult> {
+    try {
+      return await this.request<SandboxKeepaliveResult>(`/sandbox/${id}/keepalive`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to refresh activity for sandbox ${id}`);
+    }
+  }
+
+  async pause(id: string): Promise<SandboxPauseResult> {
+    try {
+      return await this.request<SandboxPauseResult>(`/sandbox/${id}/pause`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to pause sandbox ${id}`);
+    }
+  }
+
+  async resume(id: string, params: SandboxResumeParams = {}): Promise<SandboxHandle> {
+    try {
+      const detail = await this.request<WireSandboxDetail>(`/sandbox/${id}/resume`, {
+        method: "POST",
+        body: JSON.stringify(params),
+      });
+      return new SandboxHandle(this, normalizeSandboxDetail(detail));
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to resume sandbox ${id}`);
     }
   }
 
