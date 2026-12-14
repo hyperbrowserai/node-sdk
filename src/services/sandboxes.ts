@@ -1547,7 +1547,12 @@ export class SandboxesService extends BaseService {
       return {
         ...response,
         timeoutMinutes: optionalInteger(response.timeoutMinutes) ?? response.timeoutMinutes,
-        expiresAt: response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+        ...(response.expiresAt !== undefined
+          ? {
+              expiresAt:
+                response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+            }
+          : {}),
         idleTimeoutMinutes:
           optionalInteger(response.idleTimeoutMinutes) ?? response.idleTimeoutMinutes,
         lastActivityAt: optionalInteger(response.lastActivityAt) ?? response.lastActivityAt,
@@ -1571,9 +1576,20 @@ export class SandboxesService extends BaseService {
         lastActivityAt: optionalInteger(response.lastActivityAt) ?? response.lastActivityAt,
         idleTimeoutMinutes:
           optionalInteger(response.idleTimeoutMinutes) ?? response.idleTimeoutMinutes,
-        idleExpiresAt:
-          response.idleExpiresAt === null ? null : optionalInteger(response.idleExpiresAt) ?? null,
-        expiresAt: response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+        ...(response.idleExpiresAt !== undefined
+          ? {
+              idleExpiresAt:
+                response.idleExpiresAt === null
+                  ? null
+                  : optionalInteger(response.idleExpiresAt) ?? null,
+            }
+          : {}),
+        ...(response.expiresAt !== undefined
+          ? {
+              expiresAt:
+                response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+            }
+          : {}),
       };
     } catch (error) {
       if (error instanceof HyperbrowserError) {

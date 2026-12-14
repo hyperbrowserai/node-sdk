@@ -943,7 +943,7 @@ export interface SandboxTimeoutUpdateResult {
   success: boolean;
   id: string;
   timeoutMinutes: number;
-  expiresAt: number | null;
+  expiresAt?: number | null;
   idleTimeoutMinutes: number;
   lastActivityAt: number;
 }
@@ -953,8 +953,8 @@ export interface SandboxKeepaliveResult {
   id: string;
   lastActivityAt: number;
   idleTimeoutMinutes: number;
-  idleExpiresAt: number | null;
-  expiresAt: number | null;
+  idleExpiresAt?: number | null;
+  expiresAt?: number | null;
 }
 
 export interface SandboxPauseResult {
