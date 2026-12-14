@@ -487,48 +487,44 @@ export class SandboxHandle {
     return response;
   }
 
-  async extendTimeout(durationMinutes: number): Promise<SandboxTimeoutUpdateResult> {
-    const result = await this.service.extendTimeout(this.id, durationMinutes);
+  private applyTimeoutResult(result: SandboxTimeoutUpdateResult): void {
     this.detail = {
       ...this.detail,
-      timeoutMinutes: result.timeoutMinutes,
-      expiresAt: result.expiresAt,
-      idleTimeoutMinutes: result.idleTimeoutMinutes,
+      ...(result.timeoutMinutes !== undefined ? { timeoutMinutes: result.timeoutMinutes } : {}),
+      ...(result.expiresAt !== undefined ? { expiresAt: result.expiresAt } : {}),
+      ...(result.idleTimeoutMinutes !== undefined
+        ? { idleTimeoutMinutes: result.idleTimeoutMinutes }
+        : {}),
     };
+  }
+
+  async extendTimeout(durationMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    const result = await this.service.extendTimeout(this.id, durationMinutes);
+    this.applyTimeoutResult(result);
     return result;
   }
 
   async setTimeout(timeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
     const result = await this.service.setTimeout(this.id, timeoutMinutes);
-    this.detail = {
-      ...this.detail,
-      timeoutMinutes: result.timeoutMinutes,
-      expiresAt: result.expiresAt,
-      idleTimeoutMinutes: result.idleTimeoutMinutes,
-    };
+    this.applyTimeoutResult(result);
     return result;
   }
 
   async setIdleTimeout(idleTimeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
-    const result = await this.service.updateTimeout(this.id, { idleTimeoutMinutes });
-    this.detail = {
-      ...this.detail,
-      timeoutMinutes: result.timeoutMinutes,
-      expiresAt: result.expiresAt,
-      idleTimeoutMinutes: result.idleTimeoutMinutes,
-    };
+    const result = await this.service.setIdleTimeout(this.id, idleTimeoutMinutes);
+    this.applyTimeoutResult(result);
     return result;
   }
 
   async refreshActivity(): Promise<SandboxKeepaliveResult> {
     const result = await this.service.refreshActivity(this.id);
-    if (result.expiresAt !== undefined) {
-      this.detail = {
-        ...this.detail,
-        expiresAt: result.expiresAt,
-        idleTimeoutMinutes: result.idleTimeoutMinutes,
-      };
-    }
+    this.detail = {
+      ...this.detail,
+      ...(result.expiresAt !== undefined ? { expiresAt: result.expiresAt } : {}),
+      ...(result.idleTimeoutMinutes !== undefined
+        ? { idleTimeoutMinutes: result.idleTimeoutMinutes }
+        : {}),
+    };
     return result;
   }
 
@@ -1535,15 +1531,27 @@ export class SandboxesService extends BaseService {
     return this.updateTimeout(id, { timeoutMinutes });
   }
 
+  async setIdleTimeout(id: string, idleTimeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    return this.updateTimeout(id, { idleTimeoutMinutes });
+  }
+
   async updateTimeout(
     id: string,
     params: SandboxTimeoutUpdateParams
   ): Promise<SandboxTimeoutUpdateResult> {
     try {
-      return await this.request<SandboxTimeoutUpdateResult>(`/sandbox/${id}/timeout`, {
+      const response = await this.request<SandboxTimeoutUpdateResult>(`/sandbox/${id}/timeout`, {
         method: "PATCH",
         body: JSON.stringify(params),
       });
+      return {
+        ...response,
+        timeoutMinutes: optionalInteger(response.timeoutMinutes) ?? response.timeoutMinutes,
+        expiresAt: response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+        idleTimeoutMinutes:
+          optionalInteger(response.idleTimeoutMinutes) ?? response.idleTimeoutMinutes,
+        lastActivityAt: optionalInteger(response.lastActivityAt) ?? response.lastActivityAt,
+      };
     } catch (error) {
       if (error instanceof HyperbrowserError) {
         throw error;
@@ -1554,10 +1562,19 @@ export class SandboxesService extends BaseService {
 
   async refreshActivity(id: string): Promise<SandboxKeepaliveResult> {
     try {
-      return await this.request<SandboxKeepaliveResult>(`/sandbox/${id}/keepalive`, {
+      const response = await this.request<SandboxKeepaliveResult>(`/sandbox/${id}/keepalive`, {
         method: "POST",
         body: JSON.stringify({}),
       });
+      return {
+        ...response,
+        lastActivityAt: optionalInteger(response.lastActivityAt) ?? response.lastActivityAt,
+        idleTimeoutMinutes:
+          optionalInteger(response.idleTimeoutMinutes) ?? response.idleTimeoutMinutes,
+        idleExpiresAt:
+          response.idleExpiresAt === null ? null : optionalInteger(response.idleExpiresAt) ?? null,
+        expiresAt: response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+      };
     } catch (error) {
       if (error instanceof HyperbrowserError) {
         throw error;

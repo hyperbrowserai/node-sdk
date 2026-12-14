@@ -162,5 +162,20 @@ describe("sandbox lifecycle timeouts, keepalive, pause, and resume", () => {
       "POST /sandbox/sbx_123/pause",
       "POST /sandbox/sbx_123/resume",
     ]);
+    expect(JSON.parse(String(requestMock.mock.calls[1]?.[1]?.body))).toEqual({
+      durationMinutes: 30,
+    });
+    expect(JSON.parse(String(requestMock.mock.calls[2]?.[1]?.body))).toEqual({
+      timeoutMinutes: 120,
+    });
+    expect(JSON.parse(String(requestMock.mock.calls[3]?.[1]?.body))).toEqual({
+      idleTimeoutMinutes: 30,
+    });
+    expect(JSON.parse(String(requestMock.mock.calls[4]?.[1]?.body))).toEqual({});
+    expect(JSON.parse(String(requestMock.mock.calls[5]?.[1]?.body))).toEqual({});
+    expect(JSON.parse(String(requestMock.mock.calls[6]?.[1]?.body))).toEqual({
+      timeoutMinutes: 120,
+      idleTimeoutMinutes: 30,
+    });
   });
 });
