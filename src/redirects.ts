@@ -8,6 +8,12 @@ import { errorRequestPath, HyperbrowserError, HyperbrowserService } from "./erro
 export const MAX_REDIRECT_HOPS = 5;
 
 /**
+ * How long a redirect response may take to finish its body before the
+ * redirect chain gives up waiting for it.
+ */
+const REDIRECT_DRAIN_TIMEOUT_MS = 5000;
+
+/**
  * Headers that must never leave the origin the request was made for. A
  * redirect to a different origin strips every one of these, so a redirecting
  * endpoint cannot collect the API key, a runtime token or session cookies.
@@ -86,26 +92,42 @@ export interface RedirectSafeFetchOptions {
 }
 
 /**
- * Releases a redirect response's socket without buffering its body. The
- * target of a redirect is untrusted and may answer a hop with a very large
- * or endless body, which must not accumulate in memory until a timeout or
- * abort ends the request.
+ * Consumes a redirect response to its end so node-fetch and the HTTP agent
+ * release its connection. The body is discarded as it arrives rather than
+ * buffered: the target of a redirect is untrusted and may answer a hop with
+ * a very large body. A body that never ends is abandoned after
+ * REDIRECT_DRAIN_TIMEOUT_MS so it cannot hold the redirect chain hostage.
  */
 const drainRedirectResponse = async (
   response: Response,
   signal?: RequestInit["signal"]
 ): Promise<void> => {
+  const body = (response.body as Readable | null) ?? null;
+  if (!body) {
+    return;
+  }
   try {
-    const body = (response.body as Readable | null) ?? null;
-    if (body) {
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        body.destroy();
+        finish();
+      }, REDIRECT_DRAIN_TIMEOUT_MS);
+      // node-fetch destroys the response body with an error when the
+      // request or socket fails; the listener keeps that from surfacing as
+      // an unhandled "error" event.
+      body.once("error", finish);
+      body.once("close", finish);
+      body.once("end", finish);
       body.resume();
-      body.destroy();
-    }
+    });
   } catch (error) {
     // A canceled request must not continue down the redirect chain. Any
-    // other failure while releasing the redirect page (a server that
-    // closes the connection without a body, for example) does not matter:
-    // the Location header is all we needed from it.
+    // other failure to release the redirect page does not matter: the
+    // Location header is all we needed from it.
     if (signal?.aborted) {
       throw error;
     }
