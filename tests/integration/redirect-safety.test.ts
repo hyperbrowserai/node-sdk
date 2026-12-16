@@ -182,7 +182,10 @@ describe("API client redirect safety", () => {
   test("a redirect loop fails instead of following forever, without leaking URLs' queries", async () => {
     const origin = await track(
       startServer((request, response) => {
-        redirect(response, "/api/sessions?sig=LEAKME");
+        // A body on every hop forces the client to drain each redirect
+        // response before giving up on the loop.
+        response.writeHead(302, { location: "/api/sessions?sig=LEAKME" });
+        response.end("redirecting away");
       })
     );
 

@@ -85,6 +85,26 @@ export interface RedirectSafeFetchOptions {
 }
 
 /**
+ * Reads a redirect response to its end so node-fetch releases its socket.
+ */
+const drainRedirectResponse = async (
+  response: Response,
+  signal?: RequestInit["signal"]
+): Promise<void> => {
+  try {
+    await response.text();
+  } catch (error) {
+    // A canceled request must not continue down the redirect chain. Any
+    // other failure to read the redirect page (a server that closes the
+    // connection without a body, for example) does not matter: the
+    // Location header is all we needed from it.
+    if (signal?.aborted) {
+      throw error;
+    }
+  }
+};
+
+/**
  * Fetch a URL without ever forwarding credentials to another origin.
  *
  * Redirects back to the same origin the request started from are followed
@@ -136,27 +156,17 @@ export async function fetchRedirectSafe(
     }
 
     redirects += 1;
+    const location = response.headers.get("location");
     if (redirects > MAX_REDIRECT_HOPS) {
+      await drainRedirectResponse(response, init.signal);
       fail("too_many_redirects", `Too many redirects while requesting ${withoutQuery(url)}`);
     }
 
-    const location = response.headers.get("location");
     if (!location) {
       return response;
     }
-    try {
-      // Drain the redirect response so its socket is released before the
-      // next hop.
-      await response.text();
-    } catch (error) {
-      // A canceled request must not continue down the redirect chain. Any
-      // other failure to read the redirect page (a server that closes the
-      // connection without a body, for example) does not matter: the
-      // Location header is all we needed from it.
-      if (init.signal?.aborted) {
-        throw error;
-      }
-    }
+
+    await drainRedirectResponse(response, init.signal);
 
     const nextUrl: URL = (() => {
       try {
