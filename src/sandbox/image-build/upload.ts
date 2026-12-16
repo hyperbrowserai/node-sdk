@@ -15,6 +15,15 @@ class UploadStatusError extends Error {
   }
 }
 
+class UploadRedirectError extends Error {
+  constructor(url: string) {
+    // The query string can carry a presigned signature, which must not
+    // reach error messages or logs.
+    super(`image artifact upload was redirected; refusing to follow (${url.split("?")[0]})`);
+    this.name = "UploadRedirectError";
+  }
+}
+
 const uploadOnce = async (
   upload: SandboxImageBuildUpload,
   artifactPath: string,
@@ -64,6 +73,11 @@ const uploadOnce = async (
     }
     throw new UploadStatusError(response.status, text.trim());
   } catch (error) {
+    // node-fetch rejects a redirect with a FetchError whose message embeds
+    // the full request URL, presigned query included.
+    if ((error as { type?: string })?.type === "no-redirect") {
+      throw new UploadRedirectError(upload.url);
+    }
     if (error instanceof Error && error.name === "AbortError") {
       throw new Error(`image artifact upload timed out after ${timeoutSeconds}s of inactivity`);
     }
@@ -96,6 +110,9 @@ export const uploadImageBuildArtifact = async (
       return;
     } catch (error) {
       lastError = error;
+      if (error instanceof UploadRedirectError) {
+        throw error;
+      }
       if (error instanceof UploadStatusError) {
         if (error.statusCode !== 408 && error.statusCode !== 429 && error.statusCode < 500) {
           throw error;

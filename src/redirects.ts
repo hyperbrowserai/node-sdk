@@ -1,4 +1,5 @@
 import fetch, { HeadersInit, RequestInit, Response } from "node-fetch";
+import type { Readable } from "node:stream";
 import { errorRequestPath, HyperbrowserError, HyperbrowserService } from "./error";
 
 /**
@@ -85,19 +86,26 @@ export interface RedirectSafeFetchOptions {
 }
 
 /**
- * Reads a redirect response to its end so node-fetch releases its socket.
+ * Releases a redirect response's socket without buffering its body. The
+ * target of a redirect is untrusted and may answer a hop with a very large
+ * or endless body, which must not accumulate in memory until a timeout or
+ * abort ends the request.
  */
 const drainRedirectResponse = async (
   response: Response,
   signal?: RequestInit["signal"]
 ): Promise<void> => {
   try {
-    await response.text();
+    const body = (response.body as Readable | null) ?? null;
+    if (body) {
+      body.resume();
+      body.destroy();
+    }
   } catch (error) {
     // A canceled request must not continue down the redirect chain. Any
-    // other failure to read the redirect page (a server that closes the
-    // connection without a body, for example) does not matter: the
-    // Location header is all we needed from it.
+    // other failure while releasing the redirect page (a server that
+    // closes the connection without a body, for example) does not matter:
+    // the Location header is all we needed from it.
     if (signal?.aborted) {
       throw error;
     }

@@ -1,7 +1,11 @@
 import http, { IncomingMessage, ServerResponse } from "node:http";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { HyperbrowserClient } from "../../src/client";
 import { HyperbrowserError } from "../../src/error";
+import { uploadImageBuildArtifact } from "../../src/sandbox/image-build/upload";
 import { RuntimeTransport } from "../../src/sandbox/base";
 
 type RecordedRequest = {
@@ -17,6 +21,14 @@ type TestServer = {
   baseUrl: string;
   requests: RecordedRequest[];
   close: () => Promise<void>;
+};
+
+const parseRecordedBody = (body: string): unknown => {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return body;
+  }
 };
 
 /**
@@ -39,7 +51,8 @@ const startServer = async (
       apiKey: request.headers["x-api-key"]?.toString(),
       authorization: request.headers["authorization"]?.toString(),
       contentType: request.headers["content-type"]?.toString(),
-      body: body ? JSON.parse(body) : undefined,
+      // Artifact uploads are not JSON.
+      body: body ? parseRecordedBody(body) : undefined,
     });
     handle(request, response);
   });
@@ -267,6 +280,95 @@ describe("API client redirect safety", () => {
 
     expect(target.requests).toHaveLength(0);
   });
+
+  test("a cross-origin 302 after a POST is rewritten to a bodyless GET without the API key", async () => {
+    const target = await track(
+      startServer((request, response) => {
+        if (request.url === "/scrape-landed") {
+          sendJson(response, 200, { jobId: "job_123" });
+        } else {
+          sendJson(response, 404, { message: "not found" });
+        }
+      })
+    );
+    const origin = await track(
+      startServer((request, response) => {
+        if (request.method === "POST" && request.url === "/api/scrape") {
+          redirect(response, `${target.baseUrl}/scrape-landed`);
+        } else {
+          sendJson(response, 404, { message: "not found" });
+        }
+      })
+    );
+
+    const client = startClient(origin.baseUrl);
+    const job = await client.scrape.start({ url: "https://example.com" });
+
+    expect(job).toEqual({ jobId: "job_123" });
+    expect(origin.requests[0]?.apiKey).toBe(API_KEY);
+    expect(target.requests).toHaveLength(1);
+    const landed = target.requests[0];
+    expect(landed?.method).toBe("GET");
+    expect(landed?.apiKey).toBeUndefined();
+    expect(landed?.authorization).toBeUndefined();
+    expect(landed?.body).toBeUndefined();
+    expect(landed?.contentType).toBeUndefined();
+  });
+
+  test("a same-origin 307 after a POST replays the body and keeps the API key", async () => {
+    const origin = await track(
+      startServer((request, response) => {
+        if (request.method === "POST" && request.url === "/api/scrape") {
+          redirect(response, "/api/scrape-retried", 307);
+        } else if (request.method === "POST" && request.url === "/api/scrape-retried") {
+          sendJson(response, 200, { jobId: "job_123" });
+        } else {
+          sendJson(response, 404, { message: "not found" });
+        }
+      })
+    );
+
+    const client = startClient(origin.baseUrl);
+    const job = await client.scrape.start({ url: "https://example.com" });
+
+    expect(job).toEqual({ jobId: "job_123" });
+    expect(origin.requests).toHaveLength(2);
+    expect(origin.requests.map((recorded) => recorded.method)).toEqual(["POST", "POST"]);
+    expect(origin.requests[1]?.apiKey).toBe(API_KEY);
+    expect(origin.requests[1]?.body).toEqual({ url: "https://example.com" });
+    expect(origin.requests[1]?.contentType).toContain("application/json");
+  });
+
+  test("a chain that returns to the original origin never re-attaches the API key", async () => {
+    let originUrl = "";
+    const target = await track(
+      startServer((request, response) => {
+        redirect(response, `${originUrl}/api/team/credit-info-final`);
+      })
+    );
+    const origin = await track(
+      startServer((request, response) => {
+        if (request.method === "GET" && request.url === "/api/team/credit-info") {
+          redirect(response, `${target.baseUrl}/hop`);
+        } else if (request.url === "/api/team/credit-info-final") {
+          sendJson(response, 200, { credits: 7 });
+        } else {
+          sendJson(response, 404, { message: "not found" });
+        }
+      })
+    );
+    originUrl = origin.baseUrl;
+
+    const client = startClient(origin.baseUrl);
+    const credits = await client.team.getCreditInfo();
+
+    expect(credits).toEqual({ credits: 7 });
+    expect(origin.requests[0]?.apiKey).toBe(API_KEY);
+    // The hop back to the original origin is a continuation of a chain that
+    // already left it, so the API key stays off.
+    expect(origin.requests[1]?.apiKey).toBeUndefined();
+    expect(target.requests[0]?.apiKey).toBeUndefined();
+  });
 });
 
 describe("sandbox runtime transport redirect safety", () => {
@@ -325,5 +427,50 @@ describe("sandbox runtime transport redirect safety", () => {
     expect(origin.requests).toHaveLength(2);
     expect(origin.requests[0]?.authorization).toBe("Bearer secret-runtime-token");
     expect(origin.requests[1]?.authorization).toBe("Bearer secret-runtime-token");
+  });
+});
+
+describe("image artifact upload redirect safety", () => {
+  test("a redirected upload fails once, without retrying or leaking the presigned URL", async () => {
+    const origin = await track(
+      startServer((request, response) => {
+        if (request.method === "PUT" && request.url === "/upload?sig=LEAKME") {
+          redirect(response, "/upload-landed");
+        } else {
+          sendJson(response, 404, { message: "not found" });
+        }
+      })
+    );
+
+    const artifact = join(tmpdir(), "node-sdk-redirect-upload-test.bin");
+    writeFileSync(artifact, Buffer.from("artifact-bytes"));
+    try {
+      const error = await uploadImageBuildArtifact(
+        {
+          url: `${origin.baseUrl}/upload?sig=LEAKME`,
+          method: "PUT",
+          headers: {},
+          objectKey: "context.tar.gz",
+          expiresInSeconds: 60,
+          maxUploadBytes: 0,
+        },
+        artifact,
+        { timeout: 5 }
+      ).then(
+        () => {
+          throw new Error("expected the upload to fail");
+        },
+        (rejection) => rejection
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).name).toBe("UploadRedirectError");
+      expect((error as Error).message).toContain("redirected");
+      expect((error as Error).message).not.toContain("LEAKME");
+      // PUT uploads normally get three attempts; a redirect is final.
+      expect(origin.requests).toHaveLength(1);
+    } finally {
+      rmSync(artifact, { force: true });
+    }
   });
 });
