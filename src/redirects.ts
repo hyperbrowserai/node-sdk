@@ -25,6 +25,16 @@ const BODY_HEADERS = ["content-type", "content-length", "transfer-encoding"];
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
+/**
+ * A URL or Location value with its query and fragment removed, for error
+ * messages: presigned download URLs authorize themselves in the query
+ * string, which must never reach logs.
+ */
+const withoutQuery = (value: string | URL): string => {
+  const text = value instanceof URL ? value.toString() : value;
+  return text.split("?")[0].split("#")[0];
+};
+
 type HeaderRecord = Record<string, string>;
 
 const toHeaderRecord = (headers: HeadersInit | undefined): HeaderRecord => {
@@ -62,7 +72,10 @@ const isReplayableBody = (body: RequestInit["body"]): boolean =>
   body === undefined ||
   body === null ||
   typeof body === "string" ||
-  Buffer.isBuffer(body);
+  Buffer.isBuffer(body) ||
+  body instanceof Uint8Array ||
+  (typeof ArrayBuffer !== "undefined" && body instanceof ArrayBuffer) ||
+  (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams);
 
 export interface RedirectSafeFetchOptions {
   /** The path or URL the caller requested, for error messages. */
@@ -108,11 +121,8 @@ export async function fetchRedirectSafe(
     });
   };
 
-  for (let hops = 0; ; hops += 1) {
-    if (hops >= MAX_REDIRECT_HOPS) {
-      fail("too_many_redirects", `Too many redirects while requesting ${url}`);
-    }
-
+  let redirects = 0;
+  for (;;) {
     const response = await fetch(currentUrl, {
       ...init,
       redirect: "manual",
@@ -125,18 +135,34 @@ export async function fetchRedirectSafe(
       return response;
     }
 
+    redirects += 1;
+    if (redirects > MAX_REDIRECT_HOPS) {
+      fail("too_many_redirects", `Too many redirects while requesting ${withoutQuery(url)}`);
+    }
+
     const location = response.headers.get("location");
     if (!location) {
       return response;
     }
-    // Drain the redirect response so its socket is released before the next hop.
-    await response.text().catch(() => undefined);
+    try {
+      // Drain the redirect response so its socket is released before the
+      // next hop.
+      await response.text();
+    } catch (error) {
+      // A canceled request must not continue down the redirect chain. Any
+      // other failure to read the redirect page (a server that closes the
+      // connection without a body, for example) does not matter: the
+      // Location header is all we needed from it.
+      if (init.signal?.aborted) {
+        throw error;
+      }
+    }
 
     const nextUrl: URL = (() => {
       try {
         return new URL(location, currentUrl);
       } catch {
-        return fail("invalid_redirect", `Invalid redirect location "${location}" from ${currentUrl}`);
+        return fail("invalid_redirect", `Invalid redirect location from ${withoutQuery(currentUrl)}`);
       }
     })();
 
@@ -149,7 +175,7 @@ export async function fetchRedirectSafe(
     } else if (!isReplayableBody(body)) {
       fail(
         "redirect_body_not_replayable",
-        `Redirect from ${currentUrl} would have to re-send a request body that cannot be replayed`
+        `Redirect from ${withoutQuery(currentUrl)} would have to re-send a request body that cannot be replayed`
       );
     }
 
@@ -157,13 +183,13 @@ export async function fetchRedirectSafe(
       if (method !== "GET" && method !== "HEAD") {
         fail(
           "redirect_not_allowed",
-          `Refusing to follow a redirect from ${currentUrl} to ${nextUrl} because it would re-send ${method} to a different origin`
+          `Refusing to follow a redirect from ${withoutQuery(currentUrl)} to ${withoutQuery(nextUrl)} because it would re-send ${method} to a different origin`
         );
       }
       if (body !== undefined && body !== null) {
         fail(
           "redirect_not_allowed",
-          `Refusing to follow a redirect from ${currentUrl} to ${nextUrl} because it would send a request body to a different origin`
+          `Refusing to follow a redirect from ${withoutQuery(currentUrl)} to ${withoutQuery(nextUrl)} because it would send a request body to a different origin`
         );
       }
       headers = withoutHeaders(headers, SENSITIVE_HEADERS);

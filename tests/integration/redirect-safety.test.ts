@@ -179,17 +179,68 @@ describe("API client redirect safety", () => {
     expect(origin.requests[1]?.apiKey).toBe(API_KEY);
   });
 
-  test("a redirect loop fails instead of following forever", async () => {
+  test("a redirect loop fails instead of following forever, without leaking URLs' queries", async () => {
     const origin = await track(
       startServer((request, response) => {
-        redirect(response, "/api/team/credit-info");
+        redirect(response, "/api/sessions?sig=LEAKME");
       })
     );
 
     const client = startClient(origin.baseUrl);
-    const error = await expectHyperbrowserError(client.team.getCreditInfo(), "too_many_redirects");
+    const error = await expectHyperbrowserError(client.sessions.list({ page: 1 }), "too_many_redirects");
 
     expect(error.retryable).toBe(false);
+    // Redirect URLs carry presigned signatures in queries; error messages
+    // must never include them.
+    expect(error.message).not.toContain("page=1");
+    expect(error.message).not.toContain("LEAKME");
+  });
+
+  test("a chain of exactly five redirects is followed, a sixth is refused", async () => {
+    const origin = await track(
+      startServer((request, response) => {
+        const teamHop = request.url?.match(/^\/api\/team\/t(\d)$/);
+        if (teamHop) {
+          const next = Number(teamHop[1]);
+          if (next < 5) {
+            redirect(response, `/api/team/t${next + 1}`);
+          } else {
+            sendJson(response, 200, { credits: 5 });
+          }
+          return;
+        }
+        const profileHop = request.url?.match(/^\/api\/profiles\/p(\d)$/);
+        if (profileHop) {
+          const next = Number(profileHop[1]);
+          if (next < 6) {
+            redirect(response, `/api/profiles/p${next + 1}`);
+          } else {
+            sendJson(response, 200, {});
+          }
+          return;
+        }
+        if (request.method === "GET" && request.url === "/api/team/credit-info") {
+          redirect(response, "/api/team/t1");
+          return;
+        }
+        if (request.method === "GET" && request.url === "/api/profiles") {
+          redirect(response, "/api/profiles/p1");
+          return;
+        }
+        sendJson(response, 404, { message: "not found" });
+      })
+    );
+
+    const client = startClient(origin.baseUrl);
+    const baseCount = origin.requests.length;
+
+    // Five redirects: the original request plus five followed hops.
+    const credits = await client.team.getCreditInfo();
+    expect(credits).toEqual({ credits: 5 });
+    expect(origin.requests.length - baseCount).toBe(6);
+
+    // Six redirects: refused once the fifth has been followed.
+    await expectHyperbrowserError(client.profiles.list(), "too_many_redirects");
   });
 
   test("a cross-origin redirect that would re-send a POST body is refused", async () => {
