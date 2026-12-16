@@ -47,11 +47,15 @@ const uploadOnce = async (
   resetTimer();
 
   try {
+    // A redirect on an artifact upload must fail loudly: following one would
+    // either re-send the streamed build context to another host or, with a
+    // 303, drop the artifact while reporting success.
     const response = await fetch(upload.url, {
       method,
       headers,
       body: size === 0 ? undefined : body,
       signal: controller.signal,
+      redirect: "error",
     });
     resetTimer();
     const text = await response.text();
