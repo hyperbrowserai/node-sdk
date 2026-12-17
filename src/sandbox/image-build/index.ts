@@ -1,7 +1,6 @@
 export {
   CONTEXT_MANIFEST_INPUT_FORMAT,
   DOCKER_IMAGE_MANIFEST_INPUT_FORMAT,
-  IMAGE_BUILD_INPUT_FORMAT,
   IMAGE_BUILD_SOURCE_PLATFORM,
 } from "./artifacts";
 export type { DockerImageBuildArtifact } from "./artifacts";
@@ -37,7 +36,6 @@ export {
 export {
   completedImageId,
   imageBuildName,
-  isTerminalImageBuildStatus,
   matchingImageBuild,
 } from "./resolution";
 export type { ImageBuildNameOptions, ImageBuildSource } from "./resolution";

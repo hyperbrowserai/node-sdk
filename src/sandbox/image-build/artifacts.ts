@@ -1,7 +1,6 @@
 import { rmSync } from "fs";
 import { SandboxImageBuildInputFormat, SandboxImageInit } from "../../types/sandbox";
 
-export const IMAGE_BUILD_INPUT_FORMAT: SandboxImageBuildInputFormat = "rootfs_export_tar_gz";
 export const CONTEXT_MANIFEST_INPUT_FORMAT: SandboxImageBuildInputFormat =
   "dockerfile_context_manifest_v1";
 export const DOCKER_IMAGE_MANIFEST_INPUT_FORMAT: SandboxImageBuildInputFormat =

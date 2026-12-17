@@ -153,6 +153,3 @@ export const completedImageId = (build: SandboxImageBuild): string | undefined =
   }
   return build.imageId;
 };
-
-export const isTerminalImageBuildStatus = (status: SandboxImageBuild["status"]): boolean =>
-  status === "completed" || status === "failed" || status === "canceled";

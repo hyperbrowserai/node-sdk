@@ -759,10 +759,6 @@ export interface SandboxFileBytesWriteOptions {
   mode?: string;
 }
 
-export interface SandboxFileRemoveOptions {
-  recursive?: boolean;
-}
-
 export interface SandboxFileMakeDirOptions {
   parents?: boolean;
   mode?: string;
