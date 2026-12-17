@@ -66,6 +66,9 @@ import {
   SandboxMemorySnapshotResult,
   SandboxNetworkPolicyPatch,
   SandboxNetworkUpdateResult,
+  SandboxTimeoutUpdateParams,
+  SandboxTimeoutUpdateResult,
+  SandboxKeepaliveResult,
   SandboxProcessResult,
   SandboxImageDeleteResult,
   SandboxSnapshotDeleteResult,
@@ -111,6 +114,8 @@ const normalizeSandbox = (sandbox: WireSandbox): Sandbox => {
     proxyDataConsumed: optionalInteger(rest.proxyDataConsumed),
     proxyBytesUsed: optionalInteger(rest.proxyBytesUsed),
     timeoutMinutes: optionalInteger(rest.timeoutMinutes),
+    expiresAt: optionalInteger(rest.expiresAt),
+    idleTimeoutMinutes: optionalInteger(rest.idleTimeoutMinutes),
     creditsUsed: optionalNumber(rest.creditsUsed) ?? null,
     exposedPorts: rest.exposedPorts ?? [],
     containsSecrets: rest.containsSecrets ?? false,
@@ -178,6 +183,7 @@ const serializeCreateSandboxParams = (params: CreateSandboxParams): Record<strin
       exposedPorts: params.exposedPorts,
       mounts: params.mounts,
       timeoutMinutes: params.timeoutMinutes,
+      idleTimeoutMinutes: params.idleTimeoutMinutes,
       vcpus: params.cpu,
       memMiB: params.memoryMiB,
       diskSizeMiB: params.diskMiB,
@@ -230,6 +236,7 @@ const serializeCreateSandboxParams = (params: CreateSandboxParams): Record<strin
     exposedPorts: snapshotParams.exposedPorts,
     mounts: snapshotParams.mounts,
     timeoutMinutes: snapshotParams.timeoutMinutes,
+    idleTimeoutMinutes: snapshotParams.idleTimeoutMinutes,
     allowInternetAccess: snapshotParams.allowInternetAccess,
     allowOut: snapshotParams.allowOut,
     denyOut: snapshotParams.denyOut,
@@ -423,6 +430,14 @@ export class SandboxHandle {
     return this.detail.timeoutMinutes;
   }
 
+  get expiresAt(): number | null | undefined {
+    return this.detail.expiresAt;
+  }
+
+  get idleTimeoutMinutes(): number | null | undefined {
+    return this.detail.idleTimeoutMinutes;
+  }
+
   get exposedPorts(): SandboxExposeResult[] {
     return (this.detail.exposedPorts ?? []).map((entry) => ({ ...entry }));
   }
@@ -455,6 +470,47 @@ export class SandboxHandle {
     const response = await this.service.stop(this.id);
     this.clearRuntimeSession("closed");
     return response;
+  }
+
+  private applyTimeoutResult(result: SandboxTimeoutUpdateResult): void {
+    this.detail = {
+      ...this.detail,
+      ...(result.timeoutMinutes !== undefined ? { timeoutMinutes: result.timeoutMinutes } : {}),
+      ...(result.expiresAt !== undefined ? { expiresAt: result.expiresAt } : {}),
+      ...(result.idleTimeoutMinutes !== undefined
+        ? { idleTimeoutMinutes: result.idleTimeoutMinutes }
+        : {}),
+    };
+  }
+
+  async extendTimeout(durationMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    const result = await this.service.extendTimeout(this.id, durationMinutes);
+    this.applyTimeoutResult(result);
+    return result;
+  }
+
+  async setTimeout(timeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    const result = await this.service.setTimeout(this.id, timeoutMinutes);
+    this.applyTimeoutResult(result);
+    return result;
+  }
+
+  async setIdleTimeout(idleTimeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    const result = await this.service.setIdleTimeout(this.id, idleTimeoutMinutes);
+    this.applyTimeoutResult(result);
+    return result;
+  }
+
+  async refreshActivity(): Promise<SandboxKeepaliveResult> {
+    const result = await this.service.refreshActivity(this.id);
+    this.detail = {
+      ...this.detail,
+      ...(result.expiresAt !== undefined ? { expiresAt: result.expiresAt } : {}),
+      ...(result.idleTimeoutMinutes !== undefined
+        ? { idleTimeoutMinutes: result.idleTimeoutMinutes }
+        : {}),
+    };
+    return result;
   }
 
   async createMemorySnapshot(
@@ -1439,6 +1495,82 @@ export class SandboxesService extends BaseService {
         throw error;
       }
       throw new HyperbrowserError(`Failed to update network policy for sandbox ${id}`);
+    }
+  }
+
+  async extendTimeout(id: string, durationMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    return this.updateTimeout(id, { durationMinutes });
+  }
+
+  async setTimeout(id: string, timeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    return this.updateTimeout(id, { timeoutMinutes });
+  }
+
+  async setIdleTimeout(id: string, idleTimeoutMinutes: number): Promise<SandboxTimeoutUpdateResult> {
+    return this.updateTimeout(id, { idleTimeoutMinutes });
+  }
+
+  async updateTimeout(
+    id: string,
+    params: SandboxTimeoutUpdateParams
+  ): Promise<SandboxTimeoutUpdateResult> {
+    try {
+      const response = await this.request<SandboxTimeoutUpdateResult>(`/sandbox/${id}/timeout`, {
+        method: "PATCH",
+        body: JSON.stringify(params),
+      });
+      return {
+        ...response,
+        timeoutMinutes: optionalInteger(response.timeoutMinutes) ?? response.timeoutMinutes,
+        ...(response.expiresAt !== undefined
+          ? {
+              expiresAt:
+                response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+            }
+          : {}),
+        idleTimeoutMinutes:
+          optionalInteger(response.idleTimeoutMinutes) ?? response.idleTimeoutMinutes,
+        lastActivityAt: optionalInteger(response.lastActivityAt) ?? response.lastActivityAt,
+      };
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to update timeout for sandbox ${id}`);
+    }
+  }
+
+  async refreshActivity(id: string): Promise<SandboxKeepaliveResult> {
+    try {
+      const response = await this.request<SandboxKeepaliveResult>(`/sandbox/${id}/keepalive`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      return {
+        ...response,
+        lastActivityAt: optionalInteger(response.lastActivityAt) ?? response.lastActivityAt,
+        idleTimeoutMinutes:
+          optionalInteger(response.idleTimeoutMinutes) ?? response.idleTimeoutMinutes,
+        ...(response.idleExpiresAt !== undefined
+          ? {
+              idleExpiresAt:
+                response.idleExpiresAt === null
+                  ? null
+                  : optionalInteger(response.idleExpiresAt) ?? null,
+            }
+          : {}),
+        ...(response.expiresAt !== undefined
+          ? {
+              expiresAt:
+                response.expiresAt === null ? null : optionalInteger(response.expiresAt) ?? null,
+            }
+          : {}),
+      };
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to refresh activity for sandbox ${id}`);
     }
   }
 
