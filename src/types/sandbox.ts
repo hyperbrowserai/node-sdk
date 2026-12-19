@@ -63,6 +63,8 @@ export interface Sandbox {
   memoryMiB?: number | null;
   diskMiB?: number | null;
   timeoutMinutes?: number | null;
+  expiresAt?: number | null;
+  idleTimeoutMinutes?: number | null;
   network?: SandboxNetworkPolicy | null;
   runtime: SandboxRuntimeTarget;
   exposedPorts: SandboxExposeResult[];
@@ -188,6 +190,7 @@ interface SandboxCreateCommonParams {
   exposedPorts?: SandboxExposeParams[];
   mounts?: Record<string, SandboxVolumeMount>;
   timeoutMinutes?: number;
+  idleTimeoutMinutes?: number;
   allowInternetAccess?: boolean;
   allowOut?: string[];
   denyOut?: string[];
@@ -920,6 +923,30 @@ export interface SandboxFileWatchEventsParams {
 export type SandboxFileWatchStreamEvent =
   | { type: "event"; event: SandboxFileWatchEvent }
   | { type: "done"; status: SandboxFileWatchStatus };
+
+export interface SandboxTimeoutUpdateParams {
+  durationMinutes?: number;
+  timeoutMinutes?: number;
+  idleTimeoutMinutes?: number;
+}
+
+export interface SandboxTimeoutUpdateResult {
+  success: boolean;
+  id: string;
+  timeoutMinutes: number;
+  expiresAt?: number | null;
+  idleTimeoutMinutes: number;
+  lastActivityAt: number;
+}
+
+export interface SandboxKeepaliveResult {
+  success: boolean;
+  id: string;
+  lastActivityAt: number;
+  idleTimeoutMinutes: number;
+  idleExpiresAt?: number | null;
+  expiresAt?: number | null;
+}
 
 export type StartSandboxFromSnapshotParams = Extract<CreateSandboxParams, { snapshotName: string }>;
 export interface SandboxRuntimeSession {
