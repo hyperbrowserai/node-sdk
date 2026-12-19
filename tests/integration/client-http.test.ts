@@ -412,7 +412,7 @@ describe("client HTTP integration", () => {
     ]);
   });
 
-  test("Gemini Computer Use forwards Gemini 4 Carbon, Gemini 4 Argon, and reasoning effort on start", async () => {
+  test("Gemini Computer Use forwards the selected model and reasoning effort on start", async () => {
     const server = await startServer();
     servers.push(server);
     const client = new HyperbrowserClient({
@@ -435,6 +435,11 @@ describe("client HTTP integration", () => {
     await client.agents.geminiComputerUse.start({
       task: "Complete the task",
       llm: "gemini-4-hydrogen",
+      reasoningEffort: "xhigh",
+    });
+    await client.agents.geminiComputerUse.start({
+      task: "Complete the task",
+      llm: "gemini-helium",
       reasoningEffort: "xhigh",
     });
     await client.agents.geminiComputerUse.start({
@@ -486,6 +491,17 @@ describe("client HTTP integration", () => {
         body: {
           task: "Complete the task",
           llm: "gemini-4-hydrogen",
+          reasoningEffort: "xhigh",
+        },
+      },
+      {
+        method: "POST",
+        url: "/api/task/gemini-computer-use",
+        apiKey: "test-api-key",
+        contentType: "application/json",
+        body: {
+          task: "Complete the task",
+          llm: "gemini-helium",
           reasoningEffort: "xhigh",
         },
       },

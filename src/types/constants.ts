@@ -138,6 +138,7 @@ export type HyperAgentLlm =
   | "gemini-3-flash-preview";
 
 export type GeminiComputerUseLlm =
+  | "gemini-helium"
   | "gemini-4-neon"
   | "gemini-4-hydrogen"
   | "gemini-4-carbon"
@@ -151,7 +152,7 @@ export type GeminiComputerUseLlm =
   | "gemini-2.5-computer-use-preview-10-2025";
 
 // Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Carbon, Gemini 4 Argon, 3.8 Flash, and 3.7 Flash do not support "minimal".
-// Only Gemini 4 Neon and Gemini 4 Hydrogen support "xhigh".
+// Only Gemini Helium, Gemini 4 Neon, and Gemini 4 Hydrogen support "xhigh".
 export type GeminiComputerUseReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export type GrokComputerUseLlm = "grok-4.7" | "grok-4.6" | "grok-4.5";
