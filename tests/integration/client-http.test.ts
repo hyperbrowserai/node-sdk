@@ -378,6 +378,16 @@ describe("client HTTP integration", () => {
 
     const started = await client.agents.claudeComputerUse.start({
       task: "Complete the task",
+      llm: "claude-opus-5-6",
+      reasoningEffort: "xhigh",
+    });
+    await client.agents.claudeComputerUse.start({
+      task: "Complete the task",
+      llm: "claude-sonnet-5-6",
+      reasoningEffort: "max",
+    });
+    await client.agents.claudeComputerUse.start({
+      task: "Complete the task",
       llm: "claude-opus-5-5",
       reasoningEffort: "xhigh",
     });
@@ -394,6 +404,16 @@ describe("client HTTP integration", () => {
 
     expect(started).toEqual({ jobId: "claude_job_123", liveUrl: null });
     expect(server.requests.map((request) => request.body)).toEqual([
+      {
+        task: "Complete the task",
+        llm: "claude-opus-5-6",
+        reasoningEffort: "xhigh",
+      },
+      {
+        task: "Complete the task",
+        llm: "claude-sonnet-5-6",
+        reasoningEffort: "max",
+      },
       {
         task: "Complete the task",
         llm: "claude-opus-5-5",
