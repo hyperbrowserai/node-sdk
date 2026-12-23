@@ -62,7 +62,14 @@ export class ExtensionService extends BaseService {
    */
   async list(): Promise<ListExtensionsResponse> {
     try {
-      return await this.request("/extensions/list", { method: "GET" });
+      const result = await this.request<ListExtensionsResponse | { extensions: ListExtensionsResponse }>(
+        "/extensions/list", { method: "GET" }
+      );
+      const extensions = Array.isArray(result) ? result : result?.extensions;
+      if (!Array.isArray(extensions)) {
+        throw new HyperbrowserError("Expected an extensions array");
+      }
+      return extensions;
     } catch (err) {
       if (err instanceof HyperbrowserError) {
         throw err;

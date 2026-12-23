@@ -36,6 +36,7 @@ export {
 export {
   completedImageId,
   imageBuildName,
+  isImageBuildReady,
   matchingImageBuild,
 } from "./resolution";
 export type { ImageBuildNameOptions, ImageBuildSource } from "./resolution";

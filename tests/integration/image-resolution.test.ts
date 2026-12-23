@@ -6,6 +6,7 @@ import type { RequestInit } from "node-fetch";
 import { HyperbrowserError } from "../../src/client";
 import { DockerBuildContextChangedError } from "../../src/sandbox/image-build/context";
 import { SandboxesService } from "../../src/services/sandboxes";
+import { imageBuildName } from "../../src/image-builds";
 
 type Request = { method: string; path: string; body?: Record<string, unknown>; params?: Record<string, unknown> };
 
@@ -96,6 +97,75 @@ afterEach(() => {
 });
 
 describe("getOrBuildImage resolution", () => {
+  test("GPU image resolution requests publication, separates identity and waits for readiness", async () => {
+    const backend = new Backend();
+    const respond = backend.respond.bind(backend);
+    backend.respond = (request) => {
+      if (request.path === "/images/builds" && request.method === "GET") {
+        expect(request.params).toEqual({ status: "completed", limit: 100 });
+        return { builds: [] };
+      }
+      if (request.path === "/images/builds" && request.method === "POST") {
+        expect(request.body?.enableGPUBuilds).toBe(true);
+        expect(request.body?.enableGpuBuilds).toBeUndefined();
+      }
+      const result = respond(request);
+      if (request.path === "/images/builds/build-1") {
+        return { build: {
+          ...backend.build("completed"), enableGPUBuilds: true,
+          gpuUploaded: backend.polls > 1, gpuImageReady: backend.polls > 1,
+        } };
+      }
+      return result;
+    };
+    const expectedContextFingerprint = "a".repeat(64);
+    const identity = { source: "dockerfile" as const, fingerprint: expectedContextFingerprint };
+    expect(imageBuildName({ ...identity, enableGpuBuilds: true })).not.toBe(imageBuildName(identity));
+    const result = await serviceFor(backend).getOrBuildImage({
+      contextPath: context, enableGpuBuilds: true, pollInterval: 0,
+    });
+    expect(result).toMatchObject({ imageId: "image-1", build: { gpuImageReady: true } });
+    expect(backend.polls).toBe(2);
+  });
+
+  test("GPU lookup reuses only published builds and detached resolution omits the image ID", async () => {
+    const service = new SandboxesService("local-only", "http://local.test", 30_000);
+    vi.spyOn(service, "listImageBuilds").mockResolvedValue({
+      builds: [{ id: "build-1", imageName: "cuda", status: "completed",
+        imageId: "gpu-id", gpuImageReady: true } as Awaited<ReturnType<typeof service.getImageBuild>>],
+    });
+    const images = ["cpu-id", "gpu-id"].map((id) => ({
+      id, imageName: "cuda", uploaded: true, namespace: "team",
+    }));
+    vi.spyOn(service, "listImages").mockResolvedValue({ images } as Awaited<ReturnType<typeof service.listImages>>);
+    await expect(service.findReadyImage("cuda", { enableGpuBuilds: true })).resolves.toMatchObject({ id: "gpu-id" });
+    await expect(service.findReadyImage("missing", { enableGpuBuilds: true })).resolves.toBeNull();
+    vi.spyOn(service, "buildImageFromDockerfile").mockResolvedValue({
+      id: "build-1", status: "completed", imageId: "gpu-id", enableGPUBuilds: true, gpuImageReady: false,
+    } as Awaited<ReturnType<typeof service.getImageBuild>>);
+    const result = await service.getOrBuildImage({
+      contextPath: context, enableGpuBuilds: true, wait: false, forceBuild: true,
+    });
+    expect(result.imageId).toBeUndefined();
+  });
+
+  test("GPU build failures are surfaced and non-remote inputs are rejected", async () => {
+    const service = new SandboxesService("local-only", "http://local.test", 30_000);
+    vi.spyOn(service, "getImageBuild").mockResolvedValue({
+      id: "build-1", imageName: "cuda", status: "completed", enableGPUBuilds: true,
+      metadata: { ociPublicationError: "registry unavailable" },
+    } as Awaited<ReturnType<typeof service.getImageBuild>>);
+    await expect(service.waitForImageBuild("build-1")).rejects.toThrow(/GPU image publication failed/);
+    await expect(service.createImageBuild({ imageName: "cuda", inputSha256: "abc", inputSizeBytes: 1,
+      inputFormat: "docker_image_manifest_v1", enableGpuBuilds: true })).rejects.toThrow(/remote Dockerfile context/);
+    await expect(service.buildImageFromDockerImage({ imageName: "cuda", dockerImage: "cuda",
+      enableGpuBuilds: true })).rejects.toThrow(/remote Dockerfile context/);
+    await expect(service.buildImageFromDockerfile({ imageName: "cuda", contextPath: context,
+      remote: false, enableGpuBuilds: true })).rejects.toThrow(/remote: true/);
+    await expect(service.getOrBuildImage({ dockerImage: "cuda", enableGpuBuilds: true }))
+      .rejects.toThrow(/remote Dockerfile context/);
+  });
+
   test.each(["ready", "created", "joined", "forced", "detached"])(
     "resolves ready, new and concurrent builds: %s",
     async (mode) => {

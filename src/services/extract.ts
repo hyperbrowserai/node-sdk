@@ -1,7 +1,5 @@
-import { toJSONSchema } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { BaseService } from "./base";
-import { isZodSchema, sleep } from "../utils";
+import { isZodSchema, serializeZodSchema, sleep } from "../utils";
 import { HyperbrowserError } from "../client";
 import {
   ExtractJobResponse,
@@ -21,18 +19,12 @@ export class ExtractService extends BaseService {
       if (!params.schema && !params.prompt) {
         throw new HyperbrowserError("Either schema or prompt must be provided");
       }
-      if (params.schema) {
-        if (isZodSchema(params.schema)) {
-          try {
-            params.schema = toJSONSchema(params.schema);
-          } catch {
-            params.schema = zodToJsonSchema(params.schema as any);
-          }
-        }
-      }
+      const body = params.schema && isZodSchema(params.schema)
+        ? { ...params, schema: serializeZodSchema(params.schema) }
+        : params;
       return await this.request<StartExtractJobResponse>("/extract", {
         method: "POST",
-        body: JSON.stringify(params),
+        body: JSON.stringify(body),
       });
     } catch (error) {
       if (error instanceof HyperbrowserError) {

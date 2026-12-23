@@ -1,5 +1,3 @@
-import zodToJsonSchema from "zod-to-json-schema";
-import { toJSONSchema } from "zod";
 import {
   BatchFetchJobResponse,
   BatchFetchJobStatus,
@@ -12,8 +10,7 @@ import { BaseService } from "../base";
 import { sleep } from "../../utils";
 import { HyperbrowserError } from "../../client";
 import { POLLING_ATTEMPTS } from "../../types/constants";
-import { FetchOutputJson } from "../../types/web/common";
-import { isZodSchema } from "../../utils";
+import { serializeWebOutputs } from "./outputs";
 
 export class BatchFetchService extends BaseService {
   /**
@@ -22,26 +19,9 @@ export class BatchFetchService extends BaseService {
    */
   async start(params: StartBatchFetchJobParams): Promise<StartBatchFetchJobResponse> {
     try {
-      if (params.outputs?.formats) {
-        for (const output of params.outputs.formats) {
-          if (typeof output === "object" && "type" in output && output.type === "json") {
-            const jsonOutput = output as FetchOutputJson;
-            if (jsonOutput.schema) {
-              if (isZodSchema(jsonOutput.schema)) {
-                try {
-                  output.schema = toJSONSchema(jsonOutput.schema);
-                } catch {
-                  output.schema = zodToJsonSchema(jsonOutput.schema as any);
-                }
-              }
-            }
-          }
-        }
-      }
-
       return await this.request<StartBatchFetchJobResponse>("/web/batch-fetch", {
         method: "POST",
-        body: JSON.stringify(params),
+        body: JSON.stringify(serializeWebOutputs(params)),
       });
     } catch (error) {
       if (error instanceof HyperbrowserError) {

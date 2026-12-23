@@ -118,7 +118,7 @@ export class SecretsService extends BaseService {
    * empty secret behind.
    */
   async create(params: CreateSecretParams): Promise<Secret> {
-    const { name, description, type, allowedOrigins, value, customerKey } =
+    const { name, description, type, allowedOrigins, value, customerKey, metadata } =
       params ?? ({} as CreateSecretParams);
     if (typeof name !== "string" || !SECRET_NAME_PATTERN.test(name)) {
       throw new HyperbrowserError(
@@ -143,16 +143,21 @@ export class SecretsService extends BaseService {
         "A customer-protected secret's value is wrapped with your own key: pass customerKey"
       );
     }
+    if (allowedOrigins !== undefined && metadata?.browser != null) {
+      throw invalidRequest("Pass allowedOrigins or metadata.browser, not both");
+    }
+    const createMetadata = allowedOrigins === undefined
+      ? metadata
+      : { ...metadata, browser: { allowedOrigins } };
     const plaintext = value === undefined ? undefined : secretPlaintext(type ?? "secret", value);
     const sealer =
       plaintext === undefined ? undefined : SecretsSealer.fromPublicKey(await this.getPublicKey());
-    const metadata = allowedOrigins === undefined ? undefined : { browser: { allowedOrigins } };
 
     let secret: Secret;
     try {
       secret = await this.request<Secret>("/secrets", {
         method: "POST",
-        body: JSON.stringify({ name, description, type, metadata, protection }),
+        body: JSON.stringify({ name, description, type, metadata: createMetadata, protection }),
       });
     } catch (error) {
       return rethrow(error, `Failed to create secret ${name}`);
