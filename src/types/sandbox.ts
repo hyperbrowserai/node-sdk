@@ -291,6 +291,7 @@ export interface SandboxImageSummary {
   imageInit?: SandboxImageInit | Record<string, unknown> | null;
   uploaded: boolean;
   ready?: boolean | null;
+  gpuImageReady?: boolean;
   createdAt: string;
   updatedAt: string;
 }

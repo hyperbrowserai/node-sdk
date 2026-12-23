@@ -97,6 +97,52 @@ afterEach(() => {
 });
 
 describe("getOrBuildImage resolution", () => {
+  test("reuses a catalog-ready GPU image outside the latest 100 completed builds", async () => {
+    const backend = new Backend({ ready: true });
+    backend.imageRow.gpuImageReady = true;
+    const service = serviceFor(backend);
+    const newerBuilds = vi.spyOn(service, "listImageBuilds").mockResolvedValue({
+      builds: Array.from({ length: 100 }, (_, index) => ({
+        id: `newer-${index}`, imageName: `unrelated-${index}`, status: "completed" as const,
+        gpuImageReady: true,
+      })),
+    });
+
+    await expect(service.findReadyImage("cuda", { enableGpuBuilds: true }))
+      .resolves.toMatchObject({ id: "image-1", gpuImageReady: true });
+    await expect(service.getOrBuildImage({ contextPath: context, enableGpuBuilds: true }))
+      .resolves.toMatchObject({ outcome: "reused", imageId: "image-1" });
+    expect(newerBuilds).not.toHaveBeenCalled();
+    expect(backend.requests.map(({ method, path }) => [method, path]))
+      .toEqual([["GET", "/images"], ["GET", "/images"]]);
+  });
+
+  test("uses authoritative GPU readiness across catalog pages without consulting build history", async () => {
+    const service = new SandboxesService("local-only", "http://local.test", 30_000);
+    const image = {
+      imageName: "cuda", uploaded: true, namespace: "team",
+      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const listImages = vi.spyOn(service, "listImages").mockResolvedValueOnce({
+      images: Array.from({ length: 100 }, (_, index) => ({
+        ...image, id: `not-ready-${index}`, gpuImageReady: false,
+      })),
+      totalCount: 101,
+    }).mockResolvedValueOnce({
+      images: [{ ...image, id: "old-ready", gpuImageReady: true }],
+      totalCount: 101,
+    }).mockResolvedValueOnce({
+      images: [{ ...image, id: "not-ready", gpuImageReady: false }],
+    });
+    const history = vi.spyOn(service, "listImageBuilds");
+
+    await expect(service.findReadyImage("cuda", { enableGpuBuilds: true }))
+      .resolves.toMatchObject({ id: "old-ready" });
+    expect(listImages.mock.calls.slice(0, 2).map(([params]) => params?.page)).toEqual([1, 2]);
+    await expect(service.findReadyImage("cuda", { enableGpuBuilds: true })).resolves.toBeNull();
+    expect(history).not.toHaveBeenCalled();
+  });
+
   test("GPU image resolution requests publication, separates identity and waits for readiness", async () => {
     const backend = new Backend();
     const respond = backend.respond.bind(backend);
@@ -128,9 +174,20 @@ describe("getOrBuildImage resolution", () => {
     expect(backend.polls).toBe(2);
   });
 
+  test("does not submit a duplicate build when the GPU image catalog request fails", async () => {
+    const service = new SandboxesService("local-only", "http://local.test", 30_000);
+    const error = new HyperbrowserError("Failed to list images", { statusCode: 503 });
+    vi.spyOn(service, "listImages").mockRejectedValue(error);
+    const build = vi.spyOn(service, "buildImageFromDockerfile");
+
+    await expect(service.getOrBuildImage({ contextPath: context, enableGpuBuilds: true }))
+      .rejects.toBe(error);
+    expect(build).not.toHaveBeenCalled();
+  });
+
   test("GPU lookup reuses only published builds and detached resolution omits the image ID", async () => {
     const service = new SandboxesService("local-only", "http://local.test", 30_000);
-    vi.spyOn(service, "listImageBuilds").mockResolvedValue({
+    const history = vi.spyOn(service, "listImageBuilds").mockResolvedValue({
       builds: [{ id: "build-1", imageName: "cuda", status: "completed",
         imageId: "gpu-id", gpuImageReady: true } as Awaited<ReturnType<typeof service.getImageBuild>>],
     });
@@ -140,6 +197,7 @@ describe("getOrBuildImage resolution", () => {
     vi.spyOn(service, "listImages").mockResolvedValue({ images } as Awaited<ReturnType<typeof service.listImages>>);
     await expect(service.findReadyImage("cuda", { enableGpuBuilds: true })).resolves.toMatchObject({ id: "gpu-id" });
     await expect(service.findReadyImage("missing", { enableGpuBuilds: true })).resolves.toBeNull();
+    expect(history).toHaveBeenCalledExactlyOnceWith({ status: "completed", limit: 100 });
     vi.spyOn(service, "buildImageFromDockerfile").mockResolvedValue({
       id: "build-1", status: "completed", imageId: "gpu-id", enableGPUBuilds: true, gpuImageReady: false,
     } as Awaited<ReturnType<typeof service.getImageBuild>>);

@@ -1114,12 +1114,7 @@ export class SandboxesService extends BaseService {
     imageName: string,
     options: { enableGpuBuilds?: boolean } = {}
   ): Promise<SandboxImageSummary | null> {
-    const gpuImageIds = options.enableGpuBuilds
-      ? new Set((await this.listImageBuilds({ status: "completed", limit: 100 })).builds
-          .filter((build) => build.imageName === imageName && build.gpuImageReady)
-          .map((build) => build.imageId))
-      : undefined;
-    if (gpuImageIds?.size === 0) return null;
+    let legacyGpuImageIds: Set<string | null | undefined> | undefined;
     let page = 1;
     for (;;) {
       const response = await this.listImages({
@@ -1129,9 +1124,19 @@ export class SandboxesService extends BaseService {
         limit: READY_IMAGE_PAGE_SIZE,
       });
       for (const image of response.images) {
-        if (image.imageName === imageName && (image.uploaded || image.ready === true) &&
-            (!gpuImageIds || gpuImageIds.has(image.id))) {
+        if (image.imageName !== imageName || !(image.uploaded || image.ready === true)) {
+          continue;
+        }
+        if (!options.enableGpuBuilds || image.gpuImageReady === true) {
           return image;
+        }
+        if (image.gpuImageReady === undefined) {
+          legacyGpuImageIds ??= new Set(
+            (await this.listImageBuilds({ status: "completed", limit: 100 })).builds
+              .filter((build) => build.imageName === imageName && build.gpuImageReady)
+              .map((build) => build.imageId)
+          );
+          if (legacyGpuImageIds.has(image.id)) return image;
         }
       }
       if (response.images.length < READY_IMAGE_PAGE_SIZE) {
