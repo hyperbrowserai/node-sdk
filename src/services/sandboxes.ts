@@ -576,11 +576,16 @@ export class SandboxHandle {
   }
 
   async computerAction(params: ComputerActionParams): Promise<ComputerActionResponse> {
-    return this.transport.requestJSON("/computer-action", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(params),
-    });
+    return this.transport.requestJSON<ComputerActionResponse>(
+      "/computer-action",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(params),
+      },
+      undefined,
+      { noContent: { success: true } }
+    );
   }
 
   async connect(): Promise<SandboxHandle> {

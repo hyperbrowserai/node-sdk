@@ -123,7 +123,12 @@ describe("Python SDK wire parity", () => {
     const id = "6f1d3c1e-5b8a-4e6f-9a51-0c2b7f3d9e10";
     const runtimePath = `/sandbox/${id}`;
     let runtimeUrl = "";
-    let responses = 0;
+    const replies: Array<[number, unknown]> = [
+      [200, { success: true, screenshot: "test-screenshot" }],
+      [204, undefined],
+      [200, { success: false, error: "Action failed" }],
+      [400, { code: "invalid_action", message: "Invalid action" }],
+    ];
     await withApi((method, path, body, headers) => {
       if (path === `/api${runtimePath}`) {
         return [200, {
@@ -132,20 +137,23 @@ describe("Python SDK wire parity", () => {
         }];
       }
       requests.push([method, path, body, headers.authorization, headers["content-type"], headers["x-api-key"]]);
-      responses++;
-      return responses === 1 ? [200, { success: true }] :
-        responses === 2 ? [204, undefined] : [400, { code: "invalid_action", message: "Invalid action" }];
+      return replies.shift() ?? [500, { message: "Unexpected runtime request" }];
     }, async (client, baseUrl) => {
       runtimeUrl = `${baseUrl}${runtimePath}`;
       const handle = await client.sandboxes.get(id);
       const action = { action: ComputerAction.SCREENSHOT } as const;
+      await expect(handle.computerAction(action)).resolves.toEqual({
+        success: true, screenshot: "test-screenshot",
+      });
       await expect(handle.computerAction(action)).resolves.toEqual({ success: true });
-      await expect(handle.computerAction(action)).resolves.toEqual({});
+      await expect(handle.computerAction(action)).resolves.toEqual({
+        success: false, error: "Action failed",
+      });
       await expect(handle.computerAction(action)).rejects.toMatchObject({
         statusCode: 400, code: "invalid_action", service: "runtime",
       });
     });
-    expect(requests).toEqual(Array(3).fill([
+    expect(requests).toEqual(Array(4).fill([
       "POST", `${runtimePath}/computer-action`, { action: "screenshot" }, "Bearer test-runtime-token", "application/json", undefined,
     ]));
   });

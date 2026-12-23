@@ -87,9 +87,15 @@ export class RuntimeTransport {
     private readonly runtimeProxyOverride?: string
   ) {}
 
-  async requestJSON<T>(path: string, init?: RequestInit, params?: RuntimeParams): Promise<T> {
+  async requestJSON<T>(
+    path: string,
+    init?: RequestInit,
+    params?: RuntimeParams,
+    options?: { noContent?: T }
+  ): Promise<T> {
     const response = await this.fetchWithAuth(path, init, params);
     try {
+      if (response.status === 204 && options?.noContent !== undefined) return options.noContent;
       const text = await response.text();
       if (!text) return {} as T;
       try {
