@@ -13,6 +13,7 @@ import {
   GetSessionRecordingUrlResponse,
   GetSessionVideoRecordingUrlResponse,
   SessionDetail,
+  SessionRuntimeDetail,
   SessionListParams,
   SessionListResponse,
   SessionRecording,
@@ -28,9 +29,24 @@ import {
   SessionGetParams,
 } from "../types/session";
 import { BaseService } from "./base";
+import { optionalInteger, optionalNumber } from "./normalize";
+import { SessionRuntimeHandle } from "./session-runtime";
 import { WebMCPService } from "./webmcp";
 import { CredentialsService } from "./credentials";
 import { HyperbrowserError } from "../client";
+
+export { SessionRuntimeHandle } from "./session-runtime";
+
+const normalizeSessionRuntimeDetail = (detail: SessionRuntimeDetail): SessionRuntimeDetail => ({
+  ...detail,
+  startTime: optionalInteger(detail.startTime),
+  endTime: optionalInteger(detail.endTime),
+  proxyBytesUsed: optionalInteger(detail.proxyBytesUsed),
+  creditsUsed: optionalNumber(detail.creditsUsed) ?? null,
+  duration: optionalNumber(detail.duration) ?? 0,
+  token: detail.token || null,
+  tokenExpiresAt: detail.tokenExpiresAt || null,
+});
 
 const CAPTCHA_EVALUATION_REQUEST_TIMEOUT_MS = 185_000;
 
@@ -69,9 +85,13 @@ export class SessionsService extends BaseService {
   public readonly eventLogs: SessionEventLogsService;
   public readonly webmcp: WebMCPService;
   public readonly credentials: CredentialsService;
+  public readonly runtimeTimeout: number;
+  public readonly runtimeProxyOverride?: string;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number) {
+  constructor(apiKey: string, baseUrl: string, timeout: number, runtimeProxyOverride?: string) {
     super(apiKey, baseUrl, timeout);
+    this.runtimeTimeout = timeout;
+    this.runtimeProxyOverride = runtimeProxyOverride;
     this.eventLogs = new SessionEventLogsService(apiKey, baseUrl, timeout);
     this.webmcp = new WebMCPService(apiKey, baseUrl, timeout);
     this.credentials = new CredentialsService(apiKey, baseUrl, timeout);
@@ -110,6 +130,58 @@ export class SessionsService extends BaseService {
       }
       throw new HyperbrowserError(`Failed to get session ${id}`, undefined);
     }
+  }
+
+  /**
+   * Get runtime connection details for an eligible VM-backed browser session
+   * via `GET /api/sandbox/:id`.
+   * @param id The ID of the browser session
+   */
+  async getRuntimeDetail(id: string): Promise<SessionRuntimeDetail> {
+    try {
+      const detail = await this.request<SessionRuntimeDetail>(
+        `/sandbox/${encodeURIComponent(id)}`
+      );
+      return normalizeSessionRuntimeDetail(detail);
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to get runtime for session ${id}`, undefined);
+    }
+  }
+
+  /**
+   * Attach a runtime handle to an already-fetched `SessionRuntimeDetail`.
+   * @param detail Runtime details returned by `getRuntimeDetail`
+   */
+  attachRuntime(detail: SessionRuntimeDetail): SessionRuntimeHandle {
+    return new SessionRuntimeHandle(this, normalizeSessionRuntimeDetail(detail));
+  }
+
+  /**
+   * Connect to the runtime of an eligible VM-backed browser session so you can
+   * run processes (including `runAs: "root"` for VPN/tunnel daemons) and access
+   * files or terminals inside the session VM.
+   * @param id The ID of the browser session
+   */
+  async connectRuntime(id: string): Promise<SessionRuntimeHandle> {
+    const detail = await this.getRuntimeDetail(id);
+    if (
+      !detail.token ||
+      !detail.runtime?.baseUrl ||
+      detail.status === "closed" ||
+      detail.status === "close-error" ||
+      detail.status === "error"
+    ) {
+      throw new HyperbrowserError(`Browser session ${id} runtime is not available`, {
+        statusCode: 409,
+        code: "session_runtime_unavailable",
+        retryable: false,
+        service: "runtime",
+      });
+    }
+    return new SessionRuntimeHandle(this, detail);
   }
 
   /**
