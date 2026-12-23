@@ -114,6 +114,7 @@ describe("sandbox control and runtime contract", () => {
     { imageName: "img", gpu: "L4", mounts: { "/data": { id: "vol" } } },
     { imageName: "img", gpu: "L4", secrets: { API_TOKEN: "test-secret" } },
     { snapshotName: "snapshot", gpu: "L4" },
+    { snapshotName: "snapshot", runtimeClass: "gvisor-cpu" },
   ])("rejects invalid GPU launch parameters without a request: %j", async (params) => {
     const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
     const request = vi.spyOn(service as any, "request");
