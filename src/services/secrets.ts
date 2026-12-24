@@ -20,6 +20,7 @@ import {
   SecretDetail,
   SecretListParams,
   SecretListResponse,
+  SecretMetadataInput,
   SecretsPublicKey,
   SecretValue,
   SecretVersion,
@@ -41,28 +42,33 @@ const secretPath = (id: string): string => `/secrets/${encodeURIComponent(id)}`;
 
 const isCustomerProtected = (secret: Secret): boolean => secret.protection === "customer";
 
-function createSecretMetadata({ metadata, allowedOrigins }: CreateSecretParams) {
-  if (
-    metadata !== undefined &&
-    (!isPlainObject(metadata) || Object.keys(metadata).some((key) => key !== "browser"))
-  ) {
-    throw invalidRequest("Secret metadata only supports browser.allowedOrigins");
-  }
-  if (metadata?.browser !== undefined && allowedOrigins !== undefined) {
+// Check the known fields while preserving additional metadata for the API.
+function validateMetadata(metadata: SecretMetadataInput, allowedOrigins?: string[] | null) {
+  if (!isPlainObject(metadata)) throw invalidRequest("Secret metadata must be an object");
+  if (allowedOrigins != null && metadata.browser != null) {
     throw invalidRequest("Pass allowedOrigins or metadata.browser, not both");
   }
-  const browser = allowedOrigins === undefined ? metadata?.browser : { allowedOrigins };
-  if (browser === undefined) return metadata;
-  // The API enforces origin syntax, limits and secret-type rules.
+  const browser = allowedOrigins == null ? metadata.browser : { allowedOrigins };
+  if (browser == null) return;
   if (
     !isPlainObject(browser) ||
-    Object.keys(browser).some((key) => key !== "allowedOrigins") ||
     !Array.isArray(browser.allowedOrigins) ||
     browser.allowedOrigins.some((origin) => typeof origin !== "string")
   ) {
-    throw invalidRequest("Expected browser metadata with an allowedOrigins array of strings");
+    throw invalidRequest("metadata.browser.allowedOrigins must be an array of strings");
   }
-  return { browser };
+  return browser;
+}
+
+const withoutNulls = (fields: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null));
+
+function createSecretMetadata({ metadata, allowedOrigins }: CreateSecretParams) {
+  if (metadata == null && allowedOrigins == null) return undefined;
+  const browser = validateMetadata(metadata ?? {}, allowedOrigins);
+  const fields = withoutNulls(metadata ?? {});
+  if (browser) fields.browser = withoutNulls(browser);
+  return fields;
 }
 
 /** Throws unless `version` is a version number, or `"latest"` where allowed. */
@@ -219,13 +225,12 @@ export class SecretsService extends BaseService {
    * the stored ones, `null` removes a member, and members not sent are kept.
    */
   async update(secret: string, params: UpdateSecretParams): Promise<Secret> {
-    const { description, metadata } = params ?? ({} as UpdateSecretParams);
+    const description = params?.description;
+    const metadata = params?.metadata ?? undefined;
     if (description === undefined && metadata === undefined) {
       throw invalidRequest("Pass a description or metadata to update");
     }
-    if (metadata !== undefined && !isPlainObject(metadata)) {
-      throw invalidRequest("Secret metadata must be an object");
-    }
+    if (metadata !== undefined) validateMetadata(metadata);
     try {
       const { id } = await this.resolve(secret);
       return await this.request<Secret>(secretPath(id), {

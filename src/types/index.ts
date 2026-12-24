@@ -296,6 +296,7 @@ export {
   SecretProtection,
   SecretBrowserMetadata,
   SecretMetadata,
+  SecretMetadataInput,
   UpdateSecretMetadata,
   SecretsPublicKey,
   SecretsPublicKeyJwk,

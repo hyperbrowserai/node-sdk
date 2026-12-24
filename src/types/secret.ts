@@ -23,6 +23,7 @@ export type SecretProtection = "platform" | "customer";
 export type SecretType = "secret" | "totp" | "op_token";
 
 export interface SecretBrowserMetadata {
+  [member: string]: unknown;
   /**
    * Origins the secret may be filled into, as `scheme://host[:port]`. A
    * leading `*.` matches any subdomain (not the domain itself).
@@ -33,6 +34,12 @@ export interface SecretBrowserMetadata {
 /** `{}` until allowed origins are set. */
 export interface SecretMetadata {
   browser?: SecretBrowserMetadata;
+  [member: string]: unknown;
+}
+
+/** Additional members are forwarded to the API. Null clears a member on update. */
+export interface SecretMetadataInput {
+  browser?: SecretBrowserMetadata | null;
   [member: string]: unknown;
 }
 
@@ -148,8 +155,8 @@ export interface SecretDetail extends Secret {
 }
 
 export interface CreateSecretParams {
-  /** Browser fill settings. Use either metadata.browser or the allowedOrigins shorthand. */
-  metadata?: { browser?: SecretBrowserMetadata };
+  /** Null members are omitted on creation. */
+  metadata?: SecretMetadataInput | null;
   /** 1-128 letters, digits, '_' or '-', starting with a letter or digit. */
   name: string;
   description?: string;
@@ -175,7 +182,7 @@ export interface CreateSecretParams {
    * Origins the secret may be filled into in browser sessions, such as
    * `["https://github.com"]`; 1-20 entries. Not for `"op_token"` secrets.
    */
-  allowedOrigins?: string[];
+  allowedOrigins?: string[] | null;
   /**
    * Defaults to `"customer"` when `customerKey` is given and `"platform"`
    * otherwise. Fixed at creation.
@@ -192,14 +199,12 @@ export interface CreateSecretParams {
  * Metadata members sent replace the stored ones, `null` removes a member, and
  * members not sent are kept.
  */
-export interface UpdateSecretMetadata {
-  browser?: SecretBrowserMetadata | null;
-}
+export type UpdateSecretMetadata = SecretMetadataInput;
 
 /** At least one field. */
 export interface UpdateSecretParams {
   description?: string;
-  metadata?: UpdateSecretMetadata;
+  metadata?: UpdateSecretMetadata | null;
 }
 
 export interface SecretListParams {

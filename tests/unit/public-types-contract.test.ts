@@ -129,8 +129,6 @@ describe("public type compatibility", () => {
       } else {
         expectTypeOf(listed.runtime).toEqualTypeOf<SandboxRuntimeTarget>();
       }
-      // @ts-expect-error Only browser fill settings are accepted when creating a secret.
-      await client.secrets.create({ name: "test", metadata: { custom: true } });
       return { url, readyUrl };
     }
     expectTypeOf(consumer).toBeFunction();

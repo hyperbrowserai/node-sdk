@@ -48,67 +48,81 @@ describe("Python SDK wire parity", () => {
     });
   });
 
-  test("secret creation accepts browser metadata or the allowedOrigins shorthand", async () => {
+  test("secret creation preserves generic metadata and allowedOrigins without changing the input", async () => {
     const received: unknown[] = [];
+    const metadata = Object.freeze({ custom: { enabled: true }, tags: ["local"] });
     const browser = { allowedOrigins: ["https://example.test"] };
-    const metadata = Object.freeze({ browser });
     await withApi((_method, _url, body) => {
       received.push(body);
       return [200, { id: "secret-1" }];
     }, async (client) => {
-      await client.secrets.create({ name: "nested", type: "totp", metadata });
-      await client.secrets.create({ name: "shorthand", ...browser });
-      await client.secrets.create({ name: "empty", type: "op_token", metadata: {} });
+      await client.secrets.create({ name: "generic", metadata });
+      await client.secrets.create({ name: "merged", metadata, ...browser });
+      await client.secrets.create({ name: "empty", metadata: {} });
       await client.secrets.create({ name: "omitted" });
       await expect(client.secrets.create({ name: "conflict", metadata: { browser }, ...browser }))
         .rejects.toThrow(/allowedOrigins or metadata.browser/);
     });
     expect(received).toEqual([
-      { name: "nested", type: "totp", metadata },
-      { name: "shorthand", metadata },
-      { name: "empty", type: "op_token", metadata: {} },
+      { name: "generic", metadata },
+      { name: "merged", metadata: { ...metadata, browser } },
+      { name: "empty", metadata: {} },
       { name: "omitted" },
+    ]);
+    expect(metadata).not.toHaveProperty("browser");
+  });
+
+  test("secret creation forwards metadata and surfaces the API's validation error", async () => {
+    const received: unknown[] = [];
+    const inputs = [
+      { name: "custom", metadata: { custom: true, tags: ["local"] } },
+      { name: "nested", metadata: { browser: { allowedOrigins: [], extra: true } } },
+      { name: "token", type: "op_token" as const, allowedOrigins: ["https://example.test"] },
+    ];
+    await withApi((_method, _url, body) => {
+      received.push(body);
+      return [400, { code: "SECRET_METADATA_INVALID", message: "Invalid metadata" }];
+    }, async (client) => {
+      for (const input of inputs) {
+        await expect(client.secrets.create(input)).rejects.toMatchObject({
+          code: "SECRET_METADATA_INVALID", statusCode: 400,
+        });
+      }
+    });
+    expect(received).toEqual([
+      inputs[0],
+      inputs[1],
+      { name: "token", type: "op_token", metadata: { browser: { allowedOrigins: inputs[2].allowedOrigins } } },
     ]);
   });
 
-  test("the API enforces origin limits and secret-type rules", async () => {
-    const requests: unknown[] = [];
+  test("secret creation checks browser structure and omits null metadata members", async () => {
+    const received: unknown[] = [];
     await withApi((_method, _url, body) => {
-      requests.push(body);
-      return [400, { code: "SECRET_METADATA_INVALID", message: "Invalid origins" }];
-    }, async (client) => {
-      await expect(client.secrets.create({ name: "empty", allowedOrigins: [] }))
-        .rejects.toMatchObject({ code: "SECRET_METADATA_INVALID", statusCode: 400 });
-      await expect(client.secrets.create({
-        name: "token", type: "op_token", allowedOrigins: ["https://example.test"],
-      })).rejects.toMatchObject({ code: "SECRET_METADATA_INVALID", statusCode: 400 });
-    });
-    expect(requests).toHaveLength(2);
-  });
-
-  test("malformed secret metadata is rejected before any key lookup or write", async () => {
-    const requests: string[] = [];
-    await withApi((_method, url) => {
-      requests.push(url);
-      return [400, {}];
+      received.push(body);
+      return [200, { id: "secret-1" }];
     }, async (client) => {
       const allowedOrigins = ["https://example.test"];
+      await client.secrets.create({
+        name: "nested",
+        metadata: { tag: null, browser: { allowedOrigins, extra: "kept", unused: null } },
+      });
+      await client.secrets.create({ name: "null", metadata: { browser: null }, allowedOrigins });
       const invalid: Record<string, unknown>[] = [
-        { metadata: { custom: true, tags: ["local"] } },
-        { metadata: { custom: true }, allowedOrigins },
-        { metadata: { browser: { allowedOrigins, extra: true } } },
-        { metadata: { browser: null } },
+        { metadata: [] },
         { metadata: { browser: {} } },
         { metadata: { browser: { allowedOrigins: [123] } } },
         { allowedOrigins: "https://example.test" },
       ];
       for (const input of invalid) {
-        // Also exercise JavaScript callers without input types.
-        await expect(client.secrets.create({ name: "invalid", value: "local", ...input }))
+        await expect(client.secrets.create({ name: "invalid", ...input }))
           .rejects.toMatchObject({ code: "invalid_request" });
       }
     });
-    expect(requests).toEqual([]);
+    expect(received).toEqual([
+      { name: "nested", metadata: { browser: { allowedOrigins: ["https://example.test"], extra: "kept" } } },
+      { name: "null", metadata: { browser: { allowedOrigins: ["https://example.test"] } } },
+    ]);
   });
 
   test.each([["v4", z.object({ answer: z.string() })], ["v3", z3.object({ answer: z3.string() })]])(
