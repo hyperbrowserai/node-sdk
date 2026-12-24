@@ -482,6 +482,20 @@ describe("typed secrets and allowed origins", () => {
     await expect(service.addVersion("provider-key", "")).rejects.toThrow(/empty/);
   });
 
+  test("updates preserve additional metadata and explicit null removals", async () => {
+    const { service, requestSpy } = mockService((method, path) => {
+      if (path === "/secrets") return listOf(secret());
+      if (method === "PATCH") return secret();
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const metadata = {
+      tag: null,
+      browser: { allowedOrigins: ["https://example.test"], extra: "kept", unused: null },
+    };
+    await service.update("provider-key", { metadata });
+    expect(JSON.parse((requestSpy.mock.calls[1][1] as any).body)).toEqual({ metadata });
+  });
+
   test("setAllowedOrigins replaces or clears metadata.browser", async () => {
     const withOrigins = secret({
       metadata: { browser: { allowedOrigins: ["https://github.com"] } },

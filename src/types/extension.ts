@@ -11,4 +11,9 @@ interface ExtensionResponse {
 }
 export type CreateExtensionResponse = ExtensionResponse;
 
-export type ListExtensionsResponse = Array<ExtensionResponse>;
+export interface ListExtensionsResponse {
+  extensions: ExtensionResponse[];
+  totalCount: number;
+  page: number;
+  perPage: number;
+}

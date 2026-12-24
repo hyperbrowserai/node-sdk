@@ -13,6 +13,9 @@ import type {
   ComputerActionResponseDataCursorPosition,
   CompleteSandboxImageBuildParams,
   CreateSandboxImageBuildParams,
+  CreateSandboxParams,
+  FirecrackerSandbox,
+  GpuSandbox,
   CreateSessionParams,
   CreateSessionProfile,
   FetchActionReplay,
@@ -32,6 +35,8 @@ import type {
   SandboxProcessResult,
   SandboxImageListResponse,
   SandboxNetworkPolicy,
+  SandboxRuntimeTarget,
+  SandboxListParams,
   SandboxSnapshotListResponse,
   SandboxSnapshotSummary,
   ScrapedPage,
@@ -53,6 +58,7 @@ import type {
 } from "../../src/types";
 import { ComputerAction } from "../../src/types";
 import { ComputerActionService } from "../../src/services/computer-action";
+import type { Hyperbrowser } from "../../src";
 
 function sharedResponseConsumer(data: ComputerActionResponseData): string {
   if ("x" in data) return String(data.x);
@@ -86,10 +92,47 @@ function actionConsumer(params: ComputerActionParams): string {
 
 describe("public type compatibility", () => {
   test("accepts sandbox and snapshot objects created before secrets metadata existed", () => {
-    expectTypeOf<Omit<Sandbox, "containsSecrets">>().toExtend<Sandbox>();
+    expectTypeOf<Omit<FirecrackerSandbox, "containsSecrets">>().toExtend<Sandbox>();
+    expectTypeOf<Omit<GpuSandbox, "containsSecrets">>().toExtend<Sandbox>();
     expectTypeOf<
       Omit<SandboxSnapshotSummary, "containsSecrets">
     >().toExtend<SandboxSnapshotSummary>();
+  });
+
+  test("keeps CPU creation non-nullable and narrows GPU runtimes only once ready", () => {
+    // Compile consumer calls without making HTTP requests.
+    async function consumer(client: Hyperbrowser, params: CreateSandboxParams) {
+      const { sandboxes } = client;
+      const cpu = await sandboxes.create({ imageName: "node", runtimeClass: "firecracker" });
+      expectTypeOf(cpu.status).toEqualTypeOf<SessionStatus | "stopping">();
+      const url: string = cpu.runtime.baseUrl;
+      const implicit = await sandboxes.create({ imageName: "node" });
+      const snapshot = await sandboxes.startFromSnapshot({ snapshotName: "saved" });
+      expectTypeOf(implicit.runtime).toEqualTypeOf<SandboxRuntimeTarget>();
+      expectTypeOf(snapshot.runtime).toEqualTypeOf<SandboxRuntimeTarget>();
+      expectTypeOf(snapshot.status).toEqualTypeOf<SessionStatus | "stopping">();
+      expectTypeOf((await cpu.info()).runtime).toEqualTypeOf<SandboxRuntimeTarget>();
+
+      const gpu = await sandboxes.create({ imageName: "cuda", gpu: "L4" });
+      expectTypeOf(gpu.runtime).toEqualTypeOf<SandboxRuntimeTarget | null>();
+      const ready = await gpu.waitUntilReady();
+      const readyUrl: string = ready.runtime.baseUrl;
+      const dynamic = await sandboxes.create(params);
+      expectTypeOf(dynamic.runtime).toEqualTypeOf<SandboxRuntimeTarget | null>();
+      const handle = await sandboxes.get(cpu.id);
+      if (handle.runtimeClass === "firecracker") {
+        expectTypeOf(handle.runtime).toEqualTypeOf<SandboxRuntimeTarget>();
+      }
+      const listed = (await sandboxes.list({ status: "active" })).sandboxes[0];
+      if (listed.runtimeClass === "gvisor-cpu") {
+        expectTypeOf(listed.runtime).toEqualTypeOf<SandboxRuntimeTarget | null>();
+      } else {
+        expectTypeOf(listed.runtime).toEqualTypeOf<SandboxRuntimeTarget>();
+      }
+      return { url, readyUrl };
+    }
+    expectTypeOf(consumer).toBeFunction();
+    expectTypeOf<SandboxListParams["status"]>().toEqualTypeOf<SessionStatus | undefined>();
   });
 
   test("exports cursor-position requests and typed coordinates with optional pointer modifiers", () => {
