@@ -408,7 +408,10 @@ export class SandboxHandle {
         1,
         Math.floor(Math.min(SECRET_PROCESS_WAIT_CHUNK_MS, service.runtimeTimeout / 2))
       ),
-      start: (payload, signal) => service.startSecretProcess(this.id, payload, signal),
+      start: (payload, signal) => {
+        this.assertRuntimeAvailable();
+        return service.startSecretProcess(this.id, payload, signal);
+      },
     });
     this.files = new SandboxFilesApi(
       this.transport,

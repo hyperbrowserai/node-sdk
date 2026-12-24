@@ -101,6 +101,24 @@ describe("sandbox control and runtime contract", () => {
     expect(request).toHaveBeenCalledTimes(4);
   });
 
+  test.each(["exec", "start"] as const)("rejects secret-bearing %s before starting a process while provisioning", async (operation) => {
+    const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
+    const request = vi.spyOn(service as any, "request")
+      .mockResolvedValue(wireSandboxDetail({ status: "provisioning", runtime: null, token: null }));
+    const startSecretProcess = vi.spyOn(service, "startSecretProcess").mockResolvedValue({});
+    const handle = await service.get("sbx_123");
+    const params = { command: "node app.js", secrets: { API_TOKEN: "test-secret" } };
+
+    const result = operation === "exec" ? handle.exec(params) : handle.processes.start(params);
+    await expect(result).rejects.toMatchObject({
+      message: expect.stringContaining("waitUntilReady"),
+      code: "sandbox_not_running",
+      statusCode: 409,
+    });
+    expect(startSecretProcess).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   test.each([
     { imageName: "img", runtimeClass: "gvisor-cpu" },
     { imageName: "img", gpuCount: 2 },
