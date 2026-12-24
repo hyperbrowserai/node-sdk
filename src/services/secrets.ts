@@ -41,6 +41,35 @@ const secretPath = (id: string): string => `/secrets/${encodeURIComponent(id)}`;
 
 const isCustomerProtected = (secret: Secret): boolean => secret.protection === "customer";
 
+function createSecretMetadata({ metadata, allowedOrigins, type }: CreateSecretParams) {
+  if (metadata !== undefined) {
+    if (!isPlainObject(metadata) || Object.keys(metadata).some((key) => key !== "browser")) {
+      throw invalidRequest("Secret metadata only supports browser.allowedOrigins");
+    }
+    if (metadata.browser !== undefined && allowedOrigins !== undefined) {
+      throw invalidRequest("Pass allowedOrigins or metadata.browser, not both");
+    }
+  }
+  const browser = allowedOrigins === undefined ? metadata?.browser : { allowedOrigins };
+  if (browser === undefined) return metadata;
+  if (type === "op_token") {
+    throw invalidRequest("op_token secrets cannot have allowed origins");
+  }
+  if (!isPlainObject(browser) || Object.keys(browser).some((key) => key !== "allowedOrigins")) {
+    throw invalidRequest("Secret browser metadata only supports allowedOrigins");
+  }
+  const origins = browser.allowedOrigins;
+  if (
+    !Array.isArray(origins) ||
+    origins.length < 1 ||
+    origins.length > 20 ||
+    origins.some((origin) => typeof origin !== "string" || !origin || origin.length > 512)
+  ) {
+    throw invalidRequest("allowedOrigins must contain 1-20 origin strings of at most 512 characters");
+  }
+  return { browser };
+}
+
 /** Throws unless `version` is a version number, or `"latest"` where allowed. */
 const assertVersion = (version: unknown, allowLatest: boolean): void => {
   if (allowLatest && version === "latest") return;
@@ -118,8 +147,7 @@ export class SecretsService extends BaseService {
    * empty secret behind.
    */
   async create(params: CreateSecretParams): Promise<Secret> {
-    const { name, description, type, allowedOrigins, value, customerKey, metadata } =
-      params ?? ({} as CreateSecretParams);
+    const { name, description, type, value, customerKey } = params ?? ({} as CreateSecretParams);
     if (typeof name !== "string" || !SECRET_NAME_PATTERN.test(name)) {
       throw new HyperbrowserError(
         "Secret name must be 1-128 letters, digits, '_' or '-', starting with a letter or digit"
@@ -143,12 +171,7 @@ export class SecretsService extends BaseService {
         "A customer-protected secret's value is wrapped with your own key: pass customerKey"
       );
     }
-    if (allowedOrigins !== undefined && metadata?.browser != null) {
-      throw invalidRequest("Pass allowedOrigins or metadata.browser, not both");
-    }
-    const createMetadata = allowedOrigins === undefined
-      ? metadata
-      : { ...metadata, browser: { allowedOrigins } };
+    const createMetadata = createSecretMetadata(params);
     const plaintext = value === undefined ? undefined : secretPlaintext(type ?? "secret", value);
     const sealer =
       plaintext === undefined ? undefined : SecretsSealer.fromPublicKey(await this.getPublicKey());

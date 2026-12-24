@@ -24,40 +24,77 @@ async function withApi(
 }
 
 describe("Python SDK wire parity", () => {
-  test("extension listing supports the API envelope, legacy arrays, and empty lists", async () => {
-    const extension = { id: "ext-1", name: "Test extension" };
-    const replies = [{ extensions: [extension], totalCount: 1 }, [extension], { extensions: [] }, {}, null];
+  test("extension listing preserves pagination and wraps legacy arrays as a single page", async () => {
+    const extension = {
+      id: "ext-1",
+      name: "Test extension",
+      createdAt: "2026-03-12",
+      updatedAt: "2026-03-12",
+    };
+    const page = { extensions: [extension], totalCount: 17, page: 1, perPage: 10 };
+    const empty = { extensions: [], totalCount: 0, page: 1, perPage: 10 };
+    const replies = [page, [extension], empty, {}, null];
     await withApi(() => [200, replies.shift()], async (client) => {
-      await expect(client.extensions.list()).resolves.toEqual([extension]);
-      await expect(client.extensions.list()).resolves.toEqual([extension]);
-      await expect(client.extensions.list()).resolves.toEqual([]);
+      const result = await client.extensions.list();
+      expect(result).toEqual(page);
+      expect(result.extensions[0].id).toBe(extension.id);
+      expect(result.totalCount).toBeGreaterThan(result.perPage);
+      await expect(client.extensions.list()).resolves.toEqual({
+        extensions: [extension], totalCount: 1, page: 1, perPage: 1,
+      });
+      await expect(client.extensions.list()).resolves.toEqual(empty);
       await expect(client.extensions.list()).rejects.toThrow(/Expected an extensions array/);
       await expect(client.extensions.list()).rejects.toThrow(/Expected an extensions array/);
     });
   });
 
-  test("secret creation preserves generic metadata and allowedOrigins without changing the input", async () => {
+  test("secret creation accepts browser metadata or the allowedOrigins shorthand", async () => {
     const received: unknown[] = [];
-    const metadata = Object.freeze({ custom: { enabled: true }, tags: ["local"] });
     const browser = { allowedOrigins: ["https://example.test"] };
+    const metadata = Object.freeze({ browser });
     await withApi((_method, _url, body) => {
       received.push(body);
       return [200, { id: "secret-1" }];
     }, async (client) => {
-      await client.secrets.create({ name: "generic", metadata });
-      await client.secrets.create({ name: "merged", metadata, ...browser });
-      await client.secrets.create({ name: "empty", metadata: {} });
+      await client.secrets.create({ name: "nested", type: "totp", metadata });
+      await client.secrets.create({ name: "shorthand", ...browser });
+      await client.secrets.create({ name: "empty", type: "op_token", metadata: {} });
       await client.secrets.create({ name: "omitted" });
       await expect(client.secrets.create({ name: "conflict", metadata: { browser }, ...browser }))
         .rejects.toThrow(/allowedOrigins or metadata.browser/);
     });
     expect(received).toEqual([
-      { name: "generic", metadata },
-      { name: "merged", metadata: { ...metadata, browser } },
-      { name: "empty", metadata: {} },
+      { name: "nested", type: "totp", metadata },
+      { name: "shorthand", metadata },
+      { name: "empty", type: "op_token", metadata: {} },
       { name: "omitted" },
     ]);
-    expect(metadata).not.toHaveProperty("browser");
+  });
+
+  test("invalid secret metadata is rejected before any key lookup or write", async () => {
+    const requests: string[] = [];
+    await withApi((_method, url) => {
+      requests.push(url);
+      return [400, {}];
+    }, async (client) => {
+      const allowedOrigins = ["https://example.test"];
+      const invalid: Record<string, unknown>[] = [
+        { metadata: { custom: true, tags: ["local"] } },
+        { metadata: { custom: true }, allowedOrigins },
+        { metadata: { browser: { allowedOrigins, extra: true } } },
+        { metadata: { browser: null } },
+        { metadata: { browser: {} } },
+        { type: "op_token", metadata: { browser: { allowedOrigins } } },
+        { type: "op_token", allowedOrigins },
+        { allowedOrigins: [] },
+      ];
+      for (const input of invalid) {
+        // Also exercise JavaScript callers without input types.
+        await expect(client.secrets.create({ name: "invalid", value: "local", ...input }))
+          .rejects.toMatchObject({ code: "invalid_request" });
+      }
+    });
+    expect(requests).toEqual([]);
   });
 
   test.each([["v4", z.object({ answer: z.string() })], ["v3", z3.object({ answer: z3.string() })]])(

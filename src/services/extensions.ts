@@ -58,18 +58,22 @@ export class ExtensionService extends BaseService {
   }
 
   /**
-   * List all uploaded extensions for the account
+   * List uploaded extensions with the API's pagination metadata.
    */
   async list(): Promise<ListExtensionsResponse> {
     try {
-      const result = await this.request<ListExtensionsResponse | { extensions: ListExtensionsResponse }>(
-        "/extensions/list", { method: "GET" }
+      const result = await this.request<ListExtensionsResponse | ListExtensionsResponse["extensions"]>(
+        "/extensions/list",
+        { method: "GET" }
       );
-      const extensions = Array.isArray(result) ? result : result?.extensions;
-      if (!Array.isArray(extensions)) {
+      // Older servers returned the whole list as an array.
+      if (Array.isArray(result)) {
+        return { extensions: result, totalCount: result.length, page: 1, perPage: result.length };
+      }
+      if (!Array.isArray(result?.extensions)) {
         throw new HyperbrowserError("Expected an extensions array");
       }
-      return extensions;
+      return result;
     } catch (err) {
       if (err instanceof HyperbrowserError) {
         throw err;

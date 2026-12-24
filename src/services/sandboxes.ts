@@ -1,4 +1,4 @@
-import { HyperbrowserError } from "../error";
+import { HyperbrowserError, invalidRequest } from "../error";
 import { SandboxFilesApi } from "../sandbox/files";
 import { RuntimeConnection, RuntimeTransport } from "../sandbox/base";
 import { runtimeSessionIdFromPath } from "../sandbox/runtime-path";
@@ -33,7 +33,7 @@ import {
   removeDockerImage,
   uploadMissingImageBuildArtifacts,
 } from "../sandbox/image-build";
-import { BasicResponse } from "../types/session";
+import { BasicResponse, SessionStatus } from "../types/session";
 import { ComputerActionParams, ComputerActionResponse } from "../types/computer-action";
 import {
   BuildSandboxImageFromDockerImageOptions,
@@ -41,6 +41,9 @@ import {
   CompleteSandboxImageBuildParams,
   CreateSandboxImageBuildParams,
   CreateSandboxParams,
+  FirecrackerSandbox,
+  GpuSandbox,
+  SandboxGpuType,
   StartSandboxFromSnapshotParams,
   SandboxRuntimeSession,
   SandboxRuntimeTarget,
@@ -86,17 +89,14 @@ const RUNTIME_SESSION_REFRESH_BUFFER_MS = 60_000;
 /** Runtime waits for secret processes stay well under the request timeout. */
 const SECRET_PROCESS_WAIT_CHUNK_MS = 20_000;
 
-type WireSandbox = Omit<Sandbox, "cpu" | "memoryMiB" | "diskMiB"> & {
+interface WireSandboxSizing {
   vcpus?: number | null;
   memMiB?: number | null;
   diskSizeMiB?: number | null;
-};
+}
 
-type WireSandboxDetail = Omit<SandboxDetail, "cpu" | "memoryMiB" | "diskMiB"> & {
-  vcpus?: number | null;
-  memMiB?: number | null;
-  diskSizeMiB?: number | null;
-};
+type WireSandbox = Sandbox & WireSandboxSizing;
+type WireSandboxDetail = SandboxDetail & WireSandboxSizing;
 
 type WireSandboxListResponse = Omit<SandboxListResponse, "sandboxes"> & {
   sandboxes: WireSandbox[];
@@ -382,6 +382,24 @@ const upsertExposedPort = (
     (left, right) => left.port - right.port
   );
 
+// The runtime class is fixed for the lifetime of a sandbox, including refreshes.
+interface TypedSandboxHandle<S extends Sandbox> extends SandboxHandle {
+  readonly runtimeClass: S["runtimeClass"];
+  readonly runtime: S["runtime"];
+  readonly status: S["status"];
+  toJSON(): SandboxDetail & S;
+  info(): Promise<SandboxDetail & S>;
+}
+
+export type FirecrackerSandboxHandle = TypedSandboxHandle<FirecrackerSandbox>;
+export type GpuSandboxHandle = TypedSandboxHandle<GpuSandbox>;
+// A successful Firecracker launch has already acquired its runtime. Later reads can see stopping.
+type CreatedFirecrackerHandle = FirecrackerSandboxHandle & { readonly status: SessionStatus };
+type AnySandboxHandle = FirecrackerSandboxHandle | GpuSandboxHandle;
+
+const isUnavailable = (status: SandboxDetail["status"]) =>
+  status === "stopping" || status === "closed" || status === "error" || status === "close-error";
+
 export class SandboxHandle {
   public readonly processes: SandboxProcessesApi;
   public readonly files: SandboxFilesApi;
@@ -512,12 +530,14 @@ export class SandboxHandle {
     return this.toJSON();
   }
 
-  async refresh(): Promise<SandboxHandle> {
+  async refresh(): Promise<this> {
     await this.info();
     return this;
   }
 
-  async waitUntilReady(options: SandboxWaitUntilReadyOptions = {}): Promise<this> {
+  async waitUntilReady(
+    options: SandboxWaitUntilReadyOptions = {}
+  ): Promise<this & { readonly runtime: SandboxRuntimeTarget }> {
     const { signal, timeout = 20 * 60, pollInterval = 3 } = options;
     if (!Number.isFinite(pollInterval) || pollInterval < 0 ||
         (timeout !== null && (!Number.isFinite(timeout) || timeout < 0))) {
@@ -542,10 +562,10 @@ export class SandboxHandle {
         );
     };
     let delay = Math.min(pollInterval, 15);
-    const checkReady = () => {
+    const checkReady = (handle: this): handle is this & { readonly runtime: SandboxRuntimeTarget } => {
       checkAbort();
-      const { status, closeReason, runtime, token } = this.detail;
-      if (status === "closed" || status === "error" || status === "close-error")
+      const { status, closeReason, runtime, token } = handle.detail;
+      if (isUnavailable(status))
         throw new HyperbrowserError(
           `Sandbox ${id} ended before becoming ready: ${closeReason || status}`,
           { code: "sandbox_not_running", service: "control", details: { sandboxId: id, status, closeReason } }
@@ -553,7 +573,7 @@ export class SandboxHandle {
       return status === "active" && Boolean(runtime && token);
     };
     try {
-      if (checkReady()) return this;
+      if (checkReady(this)) return this;
       if (timeout === 0) {
         timedOut = true;
         checkAbort();
@@ -568,7 +588,7 @@ export class SandboxHandle {
           checkAbort();
           if (!(error instanceof HyperbrowserError) || !error.retryable) throw error;
         }
-        if (checkReady()) return this;
+        if (checkReady(this)) return this;
         await retryDelay(delay * 1000, controller.signal).catch(checkAbort);
         delay = Math.min(delay * 2, 15);
       }
@@ -591,14 +611,15 @@ export class SandboxHandle {
     );
   }
 
-  async connect(): Promise<SandboxHandle> {
+  async connect(): Promise<this> {
     await this.ensureRuntimeSession(true);
     return this;
   }
 
   async stop(): Promise<BasicResponse> {
     const response = await this.service.stop(this.id);
-    this.clearRuntimeSession("closed");
+    this.runtimeSession = null;
+    this.detail = { ...this.detail, status: "closed", token: null, tokenExpiresAt: null };
     return response;
   }
 
@@ -742,16 +763,6 @@ export class SandboxHandle {
     return { ...this.runtimeSession };
   }
 
-  private clearRuntimeSession(status: SandboxDetail["status"] = this.detail.status) {
-    this.runtimeSession = null;
-    this.detail = {
-      ...this.detail,
-      status,
-      token: null,
-      tokenExpiresAt: null,
-    };
-  }
-
   private assertRuntimeAvailable() {
     if (this.status === "provisioning") {
       throw new HyperbrowserError(`Sandbox ${this.id} is provisioning; call waitUntilReady() first`, {
@@ -760,11 +771,7 @@ export class SandboxHandle {
         service: "runtime",
       });
     }
-    if (
-      this.detail.status === "closed" ||
-      this.detail.status === "close-error" ||
-      this.detail.status === "error"
-    ) {
+    if (isUnavailable(this.status)) {
       throw new HyperbrowserError(`Sandbox ${this.id} is not running`, {
         statusCode: 409,
         code: "sandbox_not_running",
@@ -775,7 +782,7 @@ export class SandboxHandle {
   }
 
   private static toRuntimeSession(detail: SandboxDetail): SandboxRuntimeState | null {
-    if (detail.status === "provisioning" || !detail.token || !detail.runtime) {
+    if (detail.status !== "active" || !detail.token || !detail.runtime) {
       return null;
     }
 
@@ -800,12 +807,15 @@ export class SandboxesService extends BaseService {
     this.runtimeProxyOverride = runtimeProxyOverride;
   }
 
+  async create(params: CreateSandboxParams & { gpu?: undefined }): Promise<CreatedFirecrackerHandle>;
+  async create(params: CreateSandboxParams & { gpu: SandboxGpuType }): Promise<GpuSandboxHandle>;
+  async create(params: CreateSandboxParams): Promise<AnySandboxHandle>;
   async create(params: CreateSandboxParams): Promise<SandboxHandle> {
     const detail = await this.createDetail(params);
     return this.attach(detail);
   }
 
-  async startFromSnapshot(params: StartSandboxFromSnapshotParams): Promise<SandboxHandle> {
+  async startFromSnapshot(params: StartSandboxFromSnapshotParams): Promise<CreatedFirecrackerHandle> {
     if (!params?.snapshotName) throw new HyperbrowserError("snapshotName is required");
     return this.create(params);
   }
@@ -829,12 +839,12 @@ export class SandboxesService extends BaseService {
     };
   }
 
-  async get(id: string): Promise<SandboxHandle> {
+  async get(id: string): Promise<AnySandboxHandle> {
     const detail = await this.getDetail(id);
     return this.attach(detail);
   }
 
-  async connect(id: string): Promise<SandboxHandle> {
+  async connect(id: string): Promise<AnySandboxHandle> {
     const handle = await this.get(id);
     await handle.connect();
     return handle;
@@ -842,9 +852,14 @@ export class SandboxesService extends BaseService {
 
   async list(params: SandboxListParams = {}): Promise<SandboxListResponse> {
     validatePagination(params);
+    // JavaScript callers can also pass a status copied from a previous response.
+    const status: string | undefined = params.status;
+    if (status === "provisioning") {
+      throw invalidRequest("Use the active filter to include provisioning sandboxes");
+    }
     try {
       const response = await this.request<WireSandboxListResponse>("/sandboxes", undefined, {
-        status: params.status,
+        status,
         start: params.start,
         end: params.end,
         search: params.search,
@@ -935,8 +950,8 @@ export class SandboxesService extends BaseService {
     }
   }
 
-  attach(detail: SandboxDetail): SandboxHandle {
-    return new SandboxHandle(this, detail);
+  attach(detail: SandboxDetail): AnySandboxHandle {
+    return new SandboxHandle(this, detail) as AnySandboxHandle;
   }
 
   async createMemorySnapshot(

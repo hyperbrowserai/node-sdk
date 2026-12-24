@@ -61,6 +61,7 @@ describe("sandbox control and runtime contract", () => {
   test("GPU creation exposes provisioning and waits for an authenticated runtime", async () => {
     const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
     const provisioning = wireSandboxDetail({
+      runtimeClass: "gvisor-cpu",
       status: "provisioning",
       runtime: null,
       token: null,
@@ -75,7 +76,7 @@ describe("sandbox control and runtime contract", () => {
       .mockResolvedValueOnce(provisioning)
       .mockResolvedValueOnce(provisioning)
       .mockRejectedValueOnce(new HyperbrowserError("temporarily unavailable", { retryable: true }))
-      .mockResolvedValueOnce(wireSandboxDetail());
+      .mockResolvedValueOnce(wireSandboxDetail({ runtimeClass: "gvisor-cpu", gpuType: "H100" }));
     const handle = await service.create({
       imageName: "cuda", gpu: "H100", gpuCount: 2, preempt: false, diskMiB: 12_288,
     });
@@ -94,7 +95,9 @@ describe("sandbox control and runtime contract", () => {
     await expect(handle.computerAction({ action: ComputerAction.SCREENSHOT }))
       .rejects.toThrow(/waitUntilReady/);
     expect(request).toHaveBeenCalledTimes(1);
-    await expect(handle.waitUntilReady({ pollInterval: 0 })).resolves.toBe(handle);
+    const ready = await handle.waitUntilReady({ pollInterval: 0 });
+    expect(ready).toBe(handle);
+    expect(ready.runtime.baseUrl).toContain("/sandbox/sbx_123");
     expect(handle.status).toBe("active");
     expect(handle.runtime?.transport).toBe("regional_proxy");
     await expect(handle.waitUntilReady({ timeout: 0 })).resolves.toBe(handle);
@@ -158,6 +161,43 @@ describe("sandbox control and runtime contract", () => {
     await expect(handle.waitUntilReady())
       .rejects.toMatchObject({ code: "sandbox_not_running", details: { closeReason: "capacity unavailable" } });
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  test("stopping rejects readiness and secret starts without another request", async () => {
+    const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
+    const request = vi.spyOn(service as any, "request")
+      .mockResolvedValueOnce(wireSandboxDetail({
+        runtimeClass: "gvisor-cpu", status: "provisioning", runtime: null, token: null,
+      }))
+      .mockResolvedValueOnce(wireSandboxDetail({
+        runtimeClass: "gvisor-cpu", status: "stopping", runtime: null, token: null, closeReason: "User stop",
+      }));
+    const handle = await service.get("sbx_123");
+    const failure = { code: "sandbox_not_running", details: { status: "stopping", closeReason: "User stop" } };
+    await expect(handle.waitUntilReady({ pollInterval: 0 })).rejects.toMatchObject(failure);
+    await expect(handle.waitUntilReady({ timeout: 0 })).rejects.toMatchObject(failure);
+    const params = { command: "node app.js", secrets: { API_TOKEN: "test-secret" } };
+    await expect(handle.exec(params)).rejects.toMatchObject({ code: "sandbox_not_running" });
+    await expect(handle.processes.start(params)).rejects.toMatchObject({ code: "sandbox_not_running" });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  test("only responses can include the provisioning status", async () => {
+    const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
+    const request = vi.spyOn(service as any, "request").mockResolvedValue({
+      sandboxes: [
+        wireSandboxDetail({ runtimeClass: "firecracker" }),
+        wireSandboxDetail({ runtimeClass: "gvisor-cpu", status: "provisioning", runtime: null, token: null }),
+      ],
+      totalCount: 2, page: 1, perPage: 10,
+    });
+    // @ts-expect-error The API accepts only session statuses as filters.
+    await expect(service.list({ status: "provisioning" })).rejects.toMatchObject({ code: "invalid_request" });
+    expect(request).not.toHaveBeenCalled();
+    const { sandboxes } = await service.list({ status: "active" });
+    expect(request).toHaveBeenCalledWith("/sandboxes", undefined, expect.objectContaining({ status: "active" }));
+    expect(sandboxes.map(({ status }) => status)).toEqual(["active", "provisioning"]);
+    expect(sandboxes[1].runtime).toBeNull();
   });
 
   test("create forwards exposedPorts and mounts, then hydrates handle exposed ports", async () => {

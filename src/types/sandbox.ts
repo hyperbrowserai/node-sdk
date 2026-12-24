@@ -4,7 +4,7 @@ import { SessionRegion } from "./constants";
 import { SessionLaunchState, SessionStatus } from "./session";
 import type { VaultReference } from "./vault";
 
-export type SandboxStatus = SessionStatus | "provisioning";
+export type SandboxStatus = SessionStatus | "stopping" | "provisioning";
 
 export const SANDBOX_GPU_TYPES = [
   "L4", "A10G", "L40S", "L40", "H100", "H200", "B200", "B300",
@@ -44,8 +44,7 @@ export interface SandboxRuntimeTarget {
   baseUrl: string;
 }
 
-export interface Sandbox {
-  runtimeClass?: "firecracker" | "gvisor-cpu";
+interface SandboxBase {
   gpuType?: SandboxGpuType | null;
   gpuCount?: number | null;
   preempt?: boolean | null;
@@ -65,7 +64,6 @@ export interface Sandbox {
   };
   id: string;
   teamId: string;
-  status: SandboxStatus;
   endTime?: number | null;
   startTime?: number | null;
   createdAt: string;
@@ -86,7 +84,6 @@ export interface Sandbox {
   diskMiB?: number | null;
   timeoutMinutes?: number | null;
   network?: SandboxNetworkPolicy | null;
-  runtime: SandboxRuntimeTarget | null;
   exposedPorts: SandboxExposeResult[];
   /**
    * Secrets were delivered into the sandbox, or it was restored from a
@@ -95,12 +92,27 @@ export interface Sandbox {
   containsSecrets?: boolean;
 }
 
-export interface SandboxDetail extends Sandbox {
+export interface FirecrackerSandbox extends SandboxBase {
+  runtimeClass?: "firecracker";
+  status: SessionStatus | "stopping";
+  runtime: SandboxRuntimeTarget;
+}
+
+export interface GpuSandbox extends SandboxBase {
+  runtimeClass: "gvisor-cpu";
+  status: SandboxStatus;
+  /** May be absent during provisioning or if provisioning ended without a runtime. */
+  runtime: SandboxRuntimeTarget | null;
+}
+
+export type Sandbox = FirecrackerSandbox | GpuSandbox;
+
+export type SandboxDetail = Sandbox & {
   token: string | null;
   tokenExpiresAt: string | null;
   /** On create with `secrets`, `vault` or `onePassword`: what the startup command received. */
   startupSecrets?: SandboxResolvedSecret[];
-}
+};
 
 export type SandboxVolumeMountType = "rw" | "ro";
 
@@ -259,7 +271,8 @@ export type CreateSandboxParams =
     });
 
 export interface SandboxListParams {
-  status?: SandboxStatus;
+  /** The active filter also returns GPU sandboxes that are still provisioning. */
+  status?: SessionStatus;
   start?: number;
   end?: number;
   search?: string;

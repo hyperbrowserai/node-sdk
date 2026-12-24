@@ -148,7 +148,8 @@ export interface SecretDetail extends Secret {
 }
 
 export interface CreateSecretParams {
-  metadata?: Record<string, unknown>;
+  /** Browser fill settings. Use either metadata.browser or the allowedOrigins shorthand. */
+  metadata?: { browser?: SecretBrowserMetadata };
   /** 1-128 letters, digits, '_' or '-', starting with a letter or digit. */
   name: string;
   description?: string;

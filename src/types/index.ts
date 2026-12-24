@@ -185,6 +185,8 @@ export {
   SandboxNetworkPolicyPatch,
   SandboxNetworkUpdateResult,
   Sandbox,
+  FirecrackerSandbox,
+  GpuSandbox,
   SandboxDetail,
   SandboxVolumeMountType,
   SandboxVolumeMount,
