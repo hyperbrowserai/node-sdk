@@ -1135,10 +1135,11 @@ variables; explicit image initialization overrides take precedence. Names includ
 context/digest, platform, and initialization overrides. Mutable base tags and
 network downloads are not resolved by fingerprinting; use `forceBuild` when needed.
 
-Only `linux/amd64` image builds are supported. Sandbox creation preserves
-`runtimeClass: "firecracker" | "gvisor-cpu"`; use response capabilities when choosing
-snapshot, volume, or exposure operations. Snapshot launches cannot override image
-resources. Invalid or conflicting launch sources fail before a network request.
+Only `linux/amd64` image builds are supported. The `gvisor-cpu` runtime requires a
+`gpu` type and an image launch; it does not support snapshots. Use response
+capabilities when choosing snapshot, volume, or exposure operations. Snapshot
+launches cannot override image resources. Invalid or conflicting launch sources
+fail before a network request.
 
 ### Timeouts, cancellation, and compatibility
 

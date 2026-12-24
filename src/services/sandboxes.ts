@@ -23,6 +23,7 @@ import {
   DockerImageBuildArtifact,
   IMAGE_BUILD_SOURCE_PLATFORM,
   imageBuildName,
+  isImageBuildReady,
   makeTempDockerTag,
   matchingImageBuild,
   mergeImageInit,
@@ -33,6 +34,7 @@ import {
   uploadMissingImageBuildArtifacts,
 } from "../sandbox/image-build";
 import { BasicResponse } from "../types/session";
+import { ComputerActionParams, ComputerActionResponse } from "../types/computer-action";
 import {
   BuildSandboxImageFromDockerImageOptions,
   BuildSandboxImageFromDockerfileOptions,
@@ -42,6 +44,8 @@ import {
   StartSandboxFromSnapshotParams,
   SandboxRuntimeSession,
   SandboxRuntimeTarget,
+  SandboxWaitUntilReadyOptions,
+  SANDBOX_GPU_TYPES,
   GetOrBuildSandboxImageOptions,
   ReuseSandboxDockerImageParams,
   SandboxDockerImageReuseResult,
@@ -164,13 +168,38 @@ const serializeCreateSandboxParams = (params: CreateSandboxParams): Record<strin
     // The startup command with secrets runs only in Firecracker sandboxes.
     if (
       (secrets !== undefined || vault !== undefined || onePassword !== undefined) &&
-      params.runtimeClass === "gvisor-cpu"
+      (params.runtimeClass === "gvisor-cpu" || params.gpu !== undefined)
     )
       throw new HyperbrowserError(
         "secrets, vault and onePassword are not supported with runtimeClass gvisor-cpu"
       );
+    if (params.gpu === undefined) {
+      if (params.gpuCount !== undefined || params.preempt !== undefined)
+        throw new HyperbrowserError("gpuCount and preempt require gpu");
+      if (params.runtimeClass === "gvisor-cpu")
+        throw new HyperbrowserError("runtimeClass gvisor-cpu requires gpu");
+    } else {
+      if (!SANDBOX_GPU_TYPES.includes(params.gpu))
+        throw new HyperbrowserError("Unsupported sandbox gpu");
+      if (params.runtimeClass === "firecracker")
+        throw new HyperbrowserError("GPU sandboxes require runtimeClass gvisor-cpu");
+      if (params.region !== undefined && params.region !== "us")
+        throw new HyperbrowserError("GPU sandboxes require region us");
+      if (params.mounts && Object.keys(params.mounts).length)
+        throw new HyperbrowserError("GPU sandboxes do not support volumes");
+      if (params.gpuCount !== undefined &&
+          (!Number.isInteger(params.gpuCount) || params.gpuCount < 1 || params.gpuCount > 8))
+        throw new HyperbrowserError("gpuCount must be an integer between 1 and 8");
+      if (params.preempt !== undefined && typeof params.preempt !== "boolean")
+        throw new HyperbrowserError("preempt must be a boolean");
+      if (params.diskMiB !== undefined && (params.diskMiB < 12_288 || params.diskMiB > 524_288))
+        throw new HyperbrowserError("GPU diskMiB must be between 12288 and 524288 MiB");
+    }
     return {
       runtimeClass: params.runtimeClass,
+      gpu: params.gpu,
+      gpuCount: params.gpuCount,
+      preempt: params.preempt,
       imageName: params.imageName,
       imageId: params.imageId,
       region: params.region,
@@ -198,6 +227,10 @@ const serializeCreateSandboxParams = (params: CreateSandboxParams): Record<strin
     vault?: unknown;
     onePassword?: unknown;
   };
+
+  if (params.gpu !== undefined || params.gpuCount !== undefined ||
+      params.preempt !== undefined || params.runtimeClass === "gvisor-cpu")
+    throw new HyperbrowserError("GPU sandboxes require an image and do not support snapshots");
 
   if (
     snapshotParams.secrets !== undefined ||
@@ -266,12 +299,17 @@ const serializeCreateImageBuildParams = (
   params: CreateSandboxImageBuildParams
 ): Record<string, unknown> => {
   validateImageBuildFormat(params);
+  if (params.enableGpuBuilds && params.inputFormat !== "dockerfile_context_tar_gz" &&
+      params.inputFormat !== "dockerfile_context_manifest_v1") {
+    throw new HyperbrowserError("GPU image builds require a remote Dockerfile context");
+  }
   for (const key of ["builderCpus", "builderMemoryMiB", "builderScratchMiB"] as const) {
     const value = params[key];
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) throw new HyperbrowserError(`${key} must be a positive integer`);
   }
   return ({
   imageName: params.imageName,
+  enableGPUBuilds: params.enableGpuBuilds,
   inputSha256: params.inputSha256,
   inputSizeBytes: params.inputSizeBytes,
   vcpus: params.builderCpus,
@@ -298,7 +336,7 @@ const normalizeImageBuildPlatform = (platform: string | undefined): string => {
 type SandboxRuntimeState = SandboxRuntimeSession;
 
 const resolveSandboxRuntimeSessionHost = (
-  runtime: SandboxDetail["runtime"],
+  runtime: SandboxRuntimeTarget,
   baseUrl: URL
 ): string => {
   const sessionIdFromBasePath = runtimeSessionIdFromPath(baseUrl.pathname);
@@ -326,6 +364,8 @@ const resolveSandboxRuntimeSessionHost = (
 };
 
 const buildSandboxExposedUrl = (runtime: SandboxDetail["runtime"], port: number): string => {
+  if (!runtime)
+    throw new HyperbrowserError("Sandbox runtime is not available", { service: "runtime" });
   const baseUrl = new URL(runtime.baseUrl);
   const sessionHost = resolveSandboxRuntimeSessionHost(runtime, baseUrl);
   const authority = baseUrl.port
@@ -368,7 +408,10 @@ export class SandboxHandle {
         1,
         Math.floor(Math.min(SECRET_PROCESS_WAIT_CHUNK_MS, service.runtimeTimeout / 2))
       ),
-      start: (payload, signal) => service.startSecretProcess(this.id, payload, signal),
+      start: (payload, signal) => {
+        this.assertRuntimeAvailable();
+        return service.startSecretProcess(this.id, payload, signal);
+      },
     });
     this.files = new SandboxFilesApi(
       this.transport,
@@ -423,6 +466,34 @@ export class SandboxHandle {
     return this.detail.timeoutMinutes;
   }
 
+  get gpuType(): SandboxDetail["gpuType"] {
+    return this.detail.gpuType;
+  }
+
+  get gpuCount(): SandboxDetail["gpuCount"] {
+    return this.detail.gpuCount;
+  }
+
+  get preempt(): SandboxDetail["preempt"] {
+    return this.detail.preempt;
+  }
+
+  get recordingEnabled(): SandboxDetail["recordingEnabled"] {
+    return this.detail.recordingEnabled;
+  }
+
+  get runtimeClass(): SandboxDetail["runtimeClass"] {
+    return this.detail.runtimeClass;
+  }
+
+  get capabilities(): SandboxDetail["capabilities"] {
+    return this.detail.capabilities;
+  }
+
+  get closeReason(): SandboxDetail["closeReason"] {
+    return this.detail.closeReason;
+  }
+
   get exposedPorts(): SandboxExposeResult[] {
     return (this.detail.exposedPorts ?? []).map((entry) => ({ ...entry }));
   }
@@ -444,6 +515,80 @@ export class SandboxHandle {
   async refresh(): Promise<SandboxHandle> {
     await this.info();
     return this;
+  }
+
+  async waitUntilReady(options: SandboxWaitUntilReadyOptions = {}): Promise<this> {
+    const { signal, timeout = 20 * 60, pollInterval = 3 } = options;
+    if (!Number.isFinite(pollInterval) || pollInterval < 0 ||
+        (timeout !== null && (!Number.isFinite(timeout) || timeout < 0))) {
+      throw new HyperbrowserError("timeout and pollInterval must be nonnegative finite seconds");
+    }
+    const id = this.id;
+    if (!id?.trim())
+      throw new HyperbrowserError("Sandbox response is missing its ID", { service: "control" });
+    const controller = new AbortController();
+    let timedOut = false;
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    const timer = timeout === null ? undefined : setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeout * 1000);
+    const checkAbort = () => {
+      if (signal?.aborted || timedOut)
+        throw new HyperbrowserError(
+          `${timedOut ? "Timed out waiting for" : "Stopped waiting for"} sandbox ${id}; the sandbox was not stopped`,
+          { code: timedOut ? "wait_timeout" : "wait_cancelled", service: "control", details: { sandboxId: id } }
+        );
+    };
+    let delay = Math.min(pollInterval, 15);
+    const checkReady = () => {
+      checkAbort();
+      const { status, closeReason, runtime, token } = this.detail;
+      if (status === "closed" || status === "error" || status === "close-error")
+        throw new HyperbrowserError(
+          `Sandbox ${id} ended before becoming ready: ${closeReason || status}`,
+          { code: "sandbox_not_running", service: "control", details: { sandboxId: id, status, closeReason } }
+        );
+      return status === "active" && Boolean(runtime && token);
+    };
+    try {
+      if (checkReady()) return this;
+      if (timeout === 0) {
+        timedOut = true;
+        checkAbort();
+      }
+      for (;;) {
+        try {
+          const detail = await this.service.getDetail(id, { signal: controller.signal });
+          if (detail.id !== id)
+            throw new HyperbrowserError("Sandbox response returned a different ID", { service: "control" });
+          this.hydrate(detail);
+        } catch (error) {
+          checkAbort();
+          if (!(error instanceof HyperbrowserError) || !error.retryable) throw error;
+        }
+        if (checkReady()) return this;
+        await retryDelay(delay * 1000, controller.signal).catch(checkAbort);
+        delay = Math.min(delay * 2, 15);
+      }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  async computerAction(params: ComputerActionParams): Promise<ComputerActionResponse> {
+    return this.transport.requestJSON<ComputerActionResponse>(
+      "/computer-action",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(params),
+      },
+      undefined,
+      { noContent: { success: true } }
+    );
   }
 
   async connect(): Promise<SandboxHandle> {
@@ -585,6 +730,7 @@ export class SandboxHandle {
     this.hydrate(detail);
 
     if (!this.runtimeSession) {
+      this.assertRuntimeAvailable();
       throw new HyperbrowserError(`Sandbox ${this.id} is not running`, {
         statusCode: 409,
         code: "sandbox_not_running",
@@ -607,6 +753,13 @@ export class SandboxHandle {
   }
 
   private assertRuntimeAvailable() {
+    if (this.status === "provisioning") {
+      throw new HyperbrowserError(`Sandbox ${this.id} is provisioning; call waitUntilReady() first`, {
+        statusCode: 409,
+        code: "sandbox_not_running",
+        service: "runtime",
+      });
+    }
     if (
       this.detail.status === "closed" ||
       this.detail.status === "close-error" ||
@@ -622,7 +775,7 @@ export class SandboxHandle {
   }
 
   private static toRuntimeSession(detail: SandboxDetail): SandboxRuntimeState | null {
-    if (!detail.token) {
+    if (detail.status === "provisioning" || !detail.token || !detail.runtime) {
       return null;
     }
 
@@ -659,7 +812,7 @@ export class SandboxesService extends BaseService {
 
   async getRuntimeSession(id: string): Promise<SandboxRuntimeSession> {
     const detail = await this.getDetail(id);
-    if (!detail.token || ["closed", "close-error", "error"].includes(detail.status)) {
+    if (!detail.token || !detail.runtime || detail.status !== "active") {
       throw new HyperbrowserError(`Sandbox ${id} is not running`, {
         statusCode: 409,
         code: "sandbox_not_running",
@@ -770,9 +923,9 @@ export class SandboxesService extends BaseService {
     }
   }
 
-  async getDetail(id: string): Promise<SandboxDetail> {
+  async getDetail(id: string, options?: { signal?: AbortSignal }): Promise<SandboxDetail> {
     try {
-      const detail = await this.request<WireSandboxDetail>(`/sandbox/${id}`);
+      const detail = await this.request<WireSandboxDetail>(`/sandbox/${id}`, options);
       return normalizeSandboxDetail(detail);
     } catch (error) {
       if (error instanceof HyperbrowserError) {
@@ -806,7 +959,7 @@ export class SandboxesService extends BaseService {
   async expose(
     id: string,
     params: SandboxExposeParams,
-    runtime?: SandboxRuntimeTarget
+    runtime?: SandboxRuntimeTarget | null
   ): Promise<SandboxExposeResult> {
     try {
       const exposure = await this.request<SandboxExposeResult>(`/sandbox/${id}/expose`, {
@@ -960,7 +1113,11 @@ export class SandboxesService extends BaseService {
   }
 
   /** Find an exact ready team image, including revisions awaiting backup. */
-  async findReadyImage(imageName: string): Promise<SandboxImageSummary | null> {
+  async findReadyImage(
+    imageName: string,
+    options: { enableGpuBuilds?: boolean } = {}
+  ): Promise<SandboxImageSummary | null> {
+    let legacyGpuImageIds: Set<string | null | undefined> | undefined;
     let page = 1;
     for (;;) {
       const response = await this.listImages({
@@ -970,8 +1127,19 @@ export class SandboxesService extends BaseService {
         limit: READY_IMAGE_PAGE_SIZE,
       });
       for (const image of response.images) {
-        if (image.imageName === imageName && (image.uploaded || image.ready === true)) {
+        if (image.imageName !== imageName || !(image.uploaded || image.ready === true)) {
+          continue;
+        }
+        if (!options.enableGpuBuilds || image.gpuImageReady === true) {
           return image;
+        }
+        if (image.gpuImageReady === undefined) {
+          legacyGpuImageIds ??= new Set(
+            (await this.listImageBuilds({ status: "completed", limit: 100 })).builds
+              .filter((build) => build.imageName === imageName && build.gpuImageReady)
+              .map((build) => build.imageId)
+          );
+          if (legacyGpuImageIds.has(image.id)) return image;
         }
       }
       if (response.images.length < READY_IMAGE_PAGE_SIZE) {
@@ -1028,7 +1196,14 @@ export class SandboxesService extends BaseService {
     try {
       for (;;) {
         const build = await this.getImageBuild(buildId, { signal: controller.signal }).catch(waitFailure);
-        if (build.status === "completed") return build;
+        if ((options.enableGpuBuilds || build.enableGPUBuilds) && build.metadata?.ociPublicationError) {
+          throw new HyperbrowserError("GPU image publication failed. Please rebuild the image.", {
+            code: "image_build_failed",
+            service: "control",
+            details: build,
+          });
+        }
+        if (isImageBuildReady(build, options.enableGpuBuilds)) return build;
         if (build.status === "failed" || build.status === "canceled") {
           throw new HyperbrowserError(
             build.errorMessage || `Image build ${buildId} ${build.status}`,
@@ -1047,6 +1222,8 @@ export class SandboxesService extends BaseService {
   async buildImageFromDockerImage(
     options: BuildSandboxImageFromDockerImageOptions
   ): Promise<SandboxImageBuild> {
+    if (options.enableGpuBuilds)
+      throw new HyperbrowserError("GPU image builds require a remote Dockerfile context");
     const platform = normalizeImageBuildPlatform(options.platform);
     const source = await prepareDockerImageManifestSource(options.dockerImage, { platform });
     try {
@@ -1128,6 +1305,8 @@ export class SandboxesService extends BaseService {
   ): Promise<SandboxImageBuild> {
     options = { ...options, platform: normalizeImageBuildPlatform(options.platform) };
     const remote = options.remote ?? true;
+    if (options.enableGpuBuilds && !remote)
+      throw new HyperbrowserError("GPU image builds require remote: true");
     if (remote) {
       if (
         options.dockerTag !== undefined ||
@@ -1195,6 +1374,8 @@ export class SandboxesService extends BaseService {
     if ((contextPath === undefined) === (dockerImage === undefined)) {
       throw new HyperbrowserError("Supply exactly one of contextPath or dockerImage");
     }
+    if (options.enableGpuBuilds && dockerImage !== undefined)
+      throw new HyperbrowserError("GPU image builds require a remote Dockerfile context");
     let fingerprint: string;
     let source: "dockerfile" | "prebuilt";
     let inputFormat: string;
@@ -1231,15 +1412,19 @@ export class SandboxesService extends BaseService {
       platform,
       imageInit: options.imageInit,
       imageConfigUser: options.imageConfigUser,
+      enableGpuBuilds: options.enableGpuBuilds,
     });
     if (!options.forceBuild) {
-      const image = await this.findReadyImage(imageName);
+      const image = options.enableGpuBuilds
+        ? await this.findReadyImage(imageName, { enableGpuBuilds: true })
+        : await this.findReadyImage(imageName);
       if (image !== null) {
         return { outcome: "reused", imageName, imageId: image.id };
       }
     }
     const common = {
       imageName,
+      enableGpuBuilds: options.enableGpuBuilds,
       platform,
       imageInit: options.imageInit,
       imageConfigUser: options.imageConfigUser,
@@ -1272,7 +1457,7 @@ export class SandboxesService extends BaseService {
       if (!(error instanceof HyperbrowserError)) {
         throw error;
       }
-      const existing = matchingImageBuild(error, imageName, inputFormat);
+      const existing = matchingImageBuild(error, imageName, inputFormat, options.enableGpuBuilds);
       if (existing === null) {
         throw error;
       }
@@ -1280,14 +1465,15 @@ export class SandboxesService extends BaseService {
       outcome = "joined";
     }
     const wait = options.wait ?? true;
-    if (wait && build.status !== "completed") {
+    if (wait && !isImageBuildReady(build, options.enableGpuBuilds)) {
       build = await this.waitForImageBuild(build.id, {
+        enableGpuBuilds: options.enableGpuBuilds,
         pollInterval: options.pollInterval,
         timeout: options.waitTimeout,
         signal: options.signal,
       });
     }
-    return { outcome, imageName, imageId: completedImageId(build), build };
+    return { outcome, imageName, imageId: completedImageId(build, options.enableGpuBuilds), build };
   }
 
   private async buildImageFromRemoteDockerfile(
@@ -1303,6 +1489,7 @@ export class SandboxesService extends BaseService {
       return await this.submitImageBuild(
         {
           imageName: options.imageName,
+          enableGpuBuilds: options.enableGpuBuilds,
           inputSha256: packaged.artifact.sha256Hex,
           inputSizeBytes: packaged.artifact.sizeBytes,
           inputFormat: packaged.artifact.inputFormat,
@@ -1352,6 +1539,7 @@ export class SandboxesService extends BaseService {
       buildStarted = true;
       if (options.wait ?? true) {
         return await this.waitForImageBuild(build.id, {
+          enableGpuBuilds: params.enableGpuBuilds,
           pollInterval: options.pollInterval,
           timeout: options.waitTimeout,
           signal: options.signal,

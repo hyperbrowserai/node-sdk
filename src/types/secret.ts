@@ -148,6 +148,7 @@ export interface SecretDetail extends Secret {
 }
 
 export interface CreateSecretParams {
+  metadata?: Record<string, unknown>;
   /** 1-128 letters, digits, '_' or '-', starting with a letter or digit. */
   name: string;
   description?: string;

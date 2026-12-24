@@ -178,6 +178,8 @@ export {
 } from "./session";
 export {
   SandboxStatus,
+  SandboxGpuType,
+  SandboxWaitUntilReadyOptions,
   SandboxRuntimeTarget,
   SandboxNetworkPolicy,
   SandboxNetworkPolicyPatch,

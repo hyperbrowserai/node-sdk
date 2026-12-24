@@ -1,11 +1,8 @@
-import { toJSONSchema } from "zod";
-import zodToJsonSchema from "zod-to-json-schema";
 import { BaseService } from "../base";
 import { HyperbrowserError } from "../../client";
 import { FetchParams, FetchResponse } from "../../types/web/fetch";
 import { WebSearchParams, WebSearchResponse } from "../../types/web/search";
-import { FetchOutputJson } from "../../types/web/common";
-import { isZodSchema } from "../../utils";
+import { serializeWebOutputs } from "./outputs";
 import { BatchFetchService } from "./batch-fetch";
 import { WebCrawlService } from "./crawl";
 
@@ -24,26 +21,9 @@ export class WebService extends BaseService {
    */
   async fetch(params: FetchParams): Promise<FetchResponse> {
     try {
-      if (params.outputs?.formats) {
-        for (const output of params.outputs.formats) {
-          if (typeof output === "object" && "type" in output && output.type === "json") {
-            const jsonOutput = output as FetchOutputJson;
-            if (jsonOutput.schema) {
-              if (isZodSchema(jsonOutput.schema)) {
-                try {
-                  output.schema = toJSONSchema(jsonOutput.schema);
-                } catch {
-                  output.schema = zodToJsonSchema(jsonOutput.schema as any);
-                }
-              }
-            }
-          }
-        }
-      }
-
       return await this.request<FetchResponse>("/web/fetch", {
         method: "POST",
-        body: JSON.stringify(params),
+        body: JSON.stringify(serializeWebOutputs(params)),
       });
     } catch (error) {
       if (error instanceof HyperbrowserError) {
