@@ -163,6 +163,37 @@ describe("sandbox control and runtime contract", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  test.each(["image", "snapshot"])("a Firecracker %s handle can refresh into stopping", async (source) => {
+    const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
+    vi.spyOn(service as any, "request")
+      .mockResolvedValueOnce(wireSandboxDetail())
+      .mockResolvedValueOnce(wireSandboxDetail({
+        runtimeClass: "firecracker", status: "stopping", token: null,
+      }));
+    const handle = source === "image"
+      ? await service.create({ imageName: "node" })
+      : await service.startFromSnapshot({ snapshotName: "saved" });
+    expect(handle.status).toBe("active");
+    await handle.refresh();
+    expect(handle.status === "stopping").toBe(true);
+    expect(handle.runtime.baseUrl).toContain("/sandbox/sbx_123");
+    await expect(handle.waitUntilReady()).rejects.toMatchObject({ code: "sandbox_not_running" });
+  });
+
+  test.each([{ id: "sbx_other" }, { runtimeClass: "gvisor-cpu", runtime: null }])(
+    "a mismatched refresh leaves the original handle unchanged: %j",
+    async (mismatch) => {
+      const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
+      vi.spyOn(service as any, "request")
+        .mockResolvedValueOnce(wireSandboxDetail({ runtimeClass: "firecracker" }))
+        .mockResolvedValueOnce(wireSandboxDetail(mismatch));
+      const handle = await service.create({ imageName: "node" });
+      await expect(handle.refresh()).rejects.toThrow(/ID or runtime class/);
+      expect(handle.id).toBe("sbx_123");
+      expect(handle.runtime.baseUrl).toContain("/sandbox/sbx_123");
+    }
+  );
+
   test("stopping rejects readiness and secret starts without another request", async () => {
     const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
     const request = vi.spyOn(service as any, "request")

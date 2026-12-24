@@ -104,12 +104,13 @@ describe("public type compatibility", () => {
     async function consumer(client: Hyperbrowser, params: CreateSandboxParams) {
       const { sandboxes } = client;
       const cpu = await sandboxes.create({ imageName: "node", runtimeClass: "firecracker" });
-      const status: SessionStatus = cpu.status;
+      expectTypeOf(cpu.status).toEqualTypeOf<SessionStatus | "stopping">();
       const url: string = cpu.runtime.baseUrl;
       const implicit = await sandboxes.create({ imageName: "node" });
       const snapshot = await sandboxes.startFromSnapshot({ snapshotName: "saved" });
       expectTypeOf(implicit.runtime).toEqualTypeOf<SandboxRuntimeTarget>();
       expectTypeOf(snapshot.runtime).toEqualTypeOf<SandboxRuntimeTarget>();
+      expectTypeOf(snapshot.status).toEqualTypeOf<SessionStatus | "stopping">();
       expectTypeOf((await cpu.info()).runtime).toEqualTypeOf<SandboxRuntimeTarget>();
 
       const gpu = await sandboxes.create({ imageName: "cuda", gpu: "L4" });
@@ -130,7 +131,7 @@ describe("public type compatibility", () => {
       }
       // @ts-expect-error Only browser fill settings are accepted when creating a secret.
       await client.secrets.create({ name: "test", metadata: { custom: true } });
-      return { status, url, readyUrl };
+      return { url, readyUrl };
     }
     expectTypeOf(consumer).toBeFunction();
     expectTypeOf<SandboxListParams["status"]>().toEqualTypeOf<SessionStatus | undefined>();

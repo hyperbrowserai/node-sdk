@@ -71,7 +71,22 @@ describe("Python SDK wire parity", () => {
     ]);
   });
 
-  test("invalid secret metadata is rejected before any key lookup or write", async () => {
+  test("the API enforces origin limits and secret-type rules", async () => {
+    const requests: unknown[] = [];
+    await withApi((_method, _url, body) => {
+      requests.push(body);
+      return [400, { code: "SECRET_METADATA_INVALID", message: "Invalid origins" }];
+    }, async (client) => {
+      await expect(client.secrets.create({ name: "empty", allowedOrigins: [] }))
+        .rejects.toMatchObject({ code: "SECRET_METADATA_INVALID", statusCode: 400 });
+      await expect(client.secrets.create({
+        name: "token", type: "op_token", allowedOrigins: ["https://example.test"],
+      })).rejects.toMatchObject({ code: "SECRET_METADATA_INVALID", statusCode: 400 });
+    });
+    expect(requests).toHaveLength(2);
+  });
+
+  test("malformed secret metadata is rejected before any key lookup or write", async () => {
     const requests: string[] = [];
     await withApi((_method, url) => {
       requests.push(url);
@@ -84,9 +99,8 @@ describe("Python SDK wire parity", () => {
         { metadata: { browser: { allowedOrigins, extra: true } } },
         { metadata: { browser: null } },
         { metadata: { browser: {} } },
-        { type: "op_token", metadata: { browser: { allowedOrigins } } },
-        { type: "op_token", allowedOrigins },
-        { allowedOrigins: [] },
+        { metadata: { browser: { allowedOrigins: [123] } } },
+        { allowedOrigins: "https://example.test" },
       ];
       for (const input of invalid) {
         // Also exercise JavaScript callers without input types.

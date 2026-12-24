@@ -33,7 +33,7 @@ import {
   removeDockerImage,
   uploadMissingImageBuildArtifacts,
 } from "../sandbox/image-build";
-import { BasicResponse, SessionStatus } from "../types/session";
+import { BasicResponse } from "../types/session";
 import { ComputerActionParams, ComputerActionResponse } from "../types/computer-action";
 import {
   BuildSandboxImageFromDockerImageOptions,
@@ -41,8 +41,6 @@ import {
   CompleteSandboxImageBuildParams,
   CreateSandboxImageBuildParams,
   CreateSandboxParams,
-  FirecrackerSandbox,
-  GpuSandbox,
   SandboxGpuType,
   StartSandboxFromSnapshotParams,
   SandboxRuntimeSession,
@@ -382,38 +380,30 @@ const upsertExposedPort = (
     (left, right) => left.port - right.port
   );
 
-// The runtime class is fixed for the lifetime of a sandbox, including refreshes.
-interface TypedSandboxHandle<S extends Sandbox> extends SandboxHandle {
-  readonly runtimeClass: S["runtimeClass"];
-  readonly runtime: S["runtime"];
-  readonly status: S["status"];
-  toJSON(): SandboxDetail & S;
-  info(): Promise<SandboxDetail & S>;
-}
+type DetailByRuntime = {
+  firecracker: Extract<SandboxDetail, { runtimeClass?: "firecracker" }>;
+  "gvisor-cpu": Extract<SandboxDetail, { runtimeClass: "gvisor-cpu" }>;
+};
 
-export type FirecrackerSandboxHandle = TypedSandboxHandle<FirecrackerSandbox>;
-export type GpuSandboxHandle = TypedSandboxHandle<GpuSandbox>;
-// A successful Firecracker launch has already acquired its runtime. Later reads can see stopping.
-type CreatedFirecrackerHandle = FirecrackerSandboxHandle & { readonly status: SessionStatus };
+export type FirecrackerSandboxHandle = SandboxHandle<"firecracker">;
+export type GpuSandboxHandle = SandboxHandle<"gvisor-cpu">;
 type AnySandboxHandle = FirecrackerSandboxHandle | GpuSandboxHandle;
 
 const isUnavailable = (status: SandboxDetail["status"]) =>
   status === "stopping" || status === "closed" || status === "error" || status === "close-error";
 
-export class SandboxHandle {
+export class SandboxHandle<C extends keyof DetailByRuntime = keyof DetailByRuntime> {
   public readonly processes: SandboxProcessesApi;
   public readonly files: SandboxFilesApi;
   public readonly terminal: SandboxTerminalApi;
   public readonly pty: SandboxTerminalApi;
   private readonly transport: RuntimeTransport;
-  private detail: SandboxDetail;
   private runtimeSession: SandboxRuntimeState | null;
 
   constructor(
     private readonly service: SandboxesService,
-    detail: SandboxDetail
+    private detail: DetailByRuntime[C]
   ) {
-    this.detail = detail;
     this.runtimeSession = SandboxHandle.toRuntimeSession(detail);
     this.transport = new RuntimeTransport(
       (forceRefresh) => this.resolveRuntimeConnection(forceRefresh),
@@ -448,7 +438,7 @@ export class SandboxHandle {
     return this.detail.id;
   }
 
-  get status(): SandboxDetail["status"] {
+  get status(): DetailByRuntime[C]["status"] {
     return this.detail.status;
   }
 
@@ -456,7 +446,7 @@ export class SandboxHandle {
     return this.detail.region;
   }
 
-  get runtime(): SandboxDetail["runtime"] {
+  get runtime(): DetailByRuntime[C]["runtime"] {
     return this.detail.runtime;
   }
 
@@ -500,7 +490,7 @@ export class SandboxHandle {
     return this.detail.recordingEnabled;
   }
 
-  get runtimeClass(): SandboxDetail["runtimeClass"] {
+  get runtimeClass(): DetailByRuntime[C]["runtimeClass"] {
     return this.detail.runtimeClass;
   }
 
@@ -520,11 +510,11 @@ export class SandboxHandle {
     return this.detail.startupSecrets?.map((entry) => ({ ...entry }));
   }
 
-  toJSON(): SandboxDetail {
+  toJSON(): DetailByRuntime[C] {
     return { ...this.detail };
   }
 
-  async info(): Promise<SandboxDetail> {
+  async info(): Promise<DetailByRuntime[C]> {
     const detail = await this.service.getDetail(this.id);
     this.hydrate(detail);
     return this.toJSON();
@@ -581,8 +571,6 @@ export class SandboxHandle {
       for (;;) {
         try {
           const detail = await this.service.getDetail(id, { signal: controller.signal });
-          if (detail.id !== id)
-            throw new HyperbrowserError("Sandbox response returned a different ID", { service: "control" });
           this.hydrate(detail);
         } catch (error) {
           checkAbort();
@@ -689,7 +677,18 @@ export class SandboxHandle {
     return this.processes.get(processId);
   }
 
+  // The handle may change state, but it always refers to the same sandbox and runtime class.
+  private matchesSandbox(detail: SandboxDetail): detail is DetailByRuntime[C] {
+    return (
+      detail.id === this.id &&
+      (detail.runtimeClass ?? "firecracker") === (this.runtimeClass ?? "firecracker")
+    );
+  }
+
   private hydrate(detail: SandboxDetail) {
+    if (!this.matchesSandbox(detail)) {
+      throw new HyperbrowserError("Sandbox response changed ID or runtime class", { service: "control" });
+    }
     // Only the create response reports what the startup command received.
     const startupSecrets = detail.startupSecrets ?? this.detail?.startupSecrets;
     this.detail = startupSecrets === undefined ? detail : { ...detail, startupSecrets };
@@ -807,7 +806,7 @@ export class SandboxesService extends BaseService {
     this.runtimeProxyOverride = runtimeProxyOverride;
   }
 
-  async create(params: CreateSandboxParams & { gpu?: undefined }): Promise<CreatedFirecrackerHandle>;
+  async create(params: CreateSandboxParams & { gpu?: undefined }): Promise<FirecrackerSandboxHandle>;
   async create(params: CreateSandboxParams & { gpu: SandboxGpuType }): Promise<GpuSandboxHandle>;
   async create(params: CreateSandboxParams): Promise<AnySandboxHandle>;
   async create(params: CreateSandboxParams): Promise<SandboxHandle> {
@@ -815,7 +814,7 @@ export class SandboxesService extends BaseService {
     return this.attach(detail);
   }
 
-  async startFromSnapshot(params: StartSandboxFromSnapshotParams): Promise<CreatedFirecrackerHandle> {
+  async startFromSnapshot(params: StartSandboxFromSnapshotParams): Promise<FirecrackerSandboxHandle> {
     if (!params?.snapshotName) throw new HyperbrowserError("snapshotName is required");
     return this.create(params);
   }
@@ -951,7 +950,9 @@ export class SandboxesService extends BaseService {
   }
 
   attach(detail: SandboxDetail): AnySandboxHandle {
-    return new SandboxHandle(this, detail) as AnySandboxHandle;
+    return detail.runtimeClass === "gvisor-cpu"
+      ? new SandboxHandle<"gvisor-cpu">(this, detail)
+      : new SandboxHandle<"firecracker">(this, detail);
   }
 
   async createMemorySnapshot(

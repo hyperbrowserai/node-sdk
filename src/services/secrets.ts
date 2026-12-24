@@ -41,31 +41,26 @@ const secretPath = (id: string): string => `/secrets/${encodeURIComponent(id)}`;
 
 const isCustomerProtected = (secret: Secret): boolean => secret.protection === "customer";
 
-function createSecretMetadata({ metadata, allowedOrigins, type }: CreateSecretParams) {
-  if (metadata !== undefined) {
-    if (!isPlainObject(metadata) || Object.keys(metadata).some((key) => key !== "browser")) {
-      throw invalidRequest("Secret metadata only supports browser.allowedOrigins");
-    }
-    if (metadata.browser !== undefined && allowedOrigins !== undefined) {
-      throw invalidRequest("Pass allowedOrigins or metadata.browser, not both");
-    }
+function createSecretMetadata({ metadata, allowedOrigins }: CreateSecretParams) {
+  if (
+    metadata !== undefined &&
+    (!isPlainObject(metadata) || Object.keys(metadata).some((key) => key !== "browser"))
+  ) {
+    throw invalidRequest("Secret metadata only supports browser.allowedOrigins");
+  }
+  if (metadata?.browser !== undefined && allowedOrigins !== undefined) {
+    throw invalidRequest("Pass allowedOrigins or metadata.browser, not both");
   }
   const browser = allowedOrigins === undefined ? metadata?.browser : { allowedOrigins };
   if (browser === undefined) return metadata;
-  if (type === "op_token") {
-    throw invalidRequest("op_token secrets cannot have allowed origins");
-  }
-  if (!isPlainObject(browser) || Object.keys(browser).some((key) => key !== "allowedOrigins")) {
-    throw invalidRequest("Secret browser metadata only supports allowedOrigins");
-  }
-  const origins = browser.allowedOrigins;
+  // The API enforces origin syntax, limits and secret-type rules.
   if (
-    !Array.isArray(origins) ||
-    origins.length < 1 ||
-    origins.length > 20 ||
-    origins.some((origin) => typeof origin !== "string" || !origin || origin.length > 512)
+    !isPlainObject(browser) ||
+    Object.keys(browser).some((key) => key !== "allowedOrigins") ||
+    !Array.isArray(browser.allowedOrigins) ||
+    browser.allowedOrigins.some((origin) => typeof origin !== "string")
   ) {
-    throw invalidRequest("allowedOrigins must contain 1-20 origin strings of at most 512 characters");
+    throw invalidRequest("Expected browser metadata with an allowedOrigins array of strings");
   }
   return { browser };
 }
