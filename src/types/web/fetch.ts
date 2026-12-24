@@ -12,6 +12,7 @@ export type FetchStatus = "completed" | "failed" | "pending" | "running";
 
 export interface FetchParams {
   url: string;
+  fastMode?: boolean;
   stealth?: FetchStealthMode;
   outputs?: FetchOutputOptions;
   browser?: FetchBrowserOptions;
