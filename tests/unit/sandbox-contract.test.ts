@@ -104,6 +104,27 @@ describe("sandbox control and runtime contract", () => {
     expect(request).toHaveBeenCalledTimes(4);
   });
 
+  test("a late provisioning response cannot clear a ready GPU runtime", async () => {
+    const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
+    const pending = wireSandboxDetail({
+      runtimeClass: "gvisor-cpu", status: "provisioning", runtime: null, token: null,
+    });
+    let finishRefresh!: (detail: typeof pending) => void;
+    const delayed = new Promise<typeof pending>((resolve) => { finishRefresh = resolve; });
+    vi.spyOn(service as any, "request")
+      .mockResolvedValueOnce(pending)
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(wireSandboxDetail({ runtimeClass: "gvisor-cpu" }));
+
+    const sandbox = await service.create({ imageName: "cuda", gpu: "L4" });
+    const refresh = sandbox.refresh();
+    const ready = await sandbox.waitUntilReady({ pollInterval: 0 });
+    finishRefresh(pending);
+    await expect(refresh).rejects.toThrow(/lost its runtime/);
+    expect(ready.status).toBe("active");
+    expect(ready.runtime.baseUrl).toContain("/sandbox/sbx_123");
+  });
+
   test.each(["exec", "start"] as const)("rejects secret-bearing %s before starting a process while provisioning", async (operation) => {
     const service = new SandboxesService("test-key", "https://api.example.com", 30_000);
     const request = vi.spyOn(service as any, "request")

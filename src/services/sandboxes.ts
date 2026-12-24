@@ -689,6 +689,10 @@ export class SandboxHandle<C extends keyof DetailByRuntime = keyof DetailByRunti
     if (!this.matchesSandbox(detail)) {
       throw new HyperbrowserError("Sandbox response changed ID or runtime class", { service: "control" });
     }
+    // A late provisioning response must not undo a completed waitUntilReady().
+    if (this.detail.runtime && !detail.runtime) {
+      throw new HyperbrowserError("Sandbox response lost its runtime", { service: "control" });
+    }
     // Only the create response reports what the startup command received.
     const startupSecrets = detail.startupSecrets ?? this.detail?.startupSecrets;
     this.detail = startupSecrets === undefined ? detail : { ...detail, startupSecrets };
