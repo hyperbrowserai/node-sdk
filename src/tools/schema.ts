@@ -199,6 +199,12 @@ const BROWSER_USE_LLM_SCHEMA = {
     "claude-haiku-5-5",
     "gemini-2.0-flash",
     "gemini-3.8-flash",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6-luna",
+    "gemini-2.5-pro",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
   ],
   default: "gemini-2.0-flash",
 };

@@ -1,6 +1,7 @@
 import http, { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, describe, expect, test } from "vitest";
 import { HyperbrowserClient } from "../../src/client";
+import { BROWSER_USE_SCHEMA } from "../../src/tools/schema";
 import type { BrowserUseLlm, MetaComputerUseLlm } from "../../src/types";
 
 type RecordedRequest = {
@@ -792,6 +793,11 @@ describe("client HTTP integration", () => {
       "gemini-3-flash-preview",
       "gemini-3.5-flash-lite",
     ];
+
+    const { llm, plannerLlm, pageExtractionLlm } = BROWSER_USE_SCHEMA.properties;
+    for (const property of [llm, plannerLlm, pageExtractionLlm]) {
+      expect(property.enum).toEqual(expect.arrayContaining(models));
+    }
 
     for (const llm of models) {
       await client.agents.browserUse.start({
