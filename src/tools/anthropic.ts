@@ -10,6 +10,8 @@ import {
   OPENAI_CUA_SCHEMA,
   SCRAPE_SCHEMA,
   SCREENSHOT_SCHEMA,
+  PLAYWRIGHT_EXECUTE_DESCRIPTION,
+  PLAYWRIGHT_EXECUTE_SCHEMA,
 } from "./schema";
 
 export interface CacheControlEphemeral {
@@ -100,4 +102,10 @@ export const FILL_CREDENTIAL_TOOL_ANTHROPIC: Tool = {
   input_schema: FILL_CREDENTIAL_SCHEMA,
   name: "fill_credential",
   description: FILL_CREDENTIAL_DESCRIPTION,
+};
+
+export const PLAYWRIGHT_EXECUTE_TOOL_ANTHROPIC: Tool = {
+  input_schema: PLAYWRIGHT_EXECUTE_SCHEMA,
+  name: "playwright_execute",
+  description: PLAYWRIGHT_EXECUTE_DESCRIPTION,
 };

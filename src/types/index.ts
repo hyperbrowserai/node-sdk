@@ -1,4 +1,5 @@
 export { HyperbrowserConfig } from "./config";
+export * from "./session-code";
 export * from "./webmcp";
 export {
   StartCrawlJobParams,

@@ -8,6 +8,8 @@ import {
   FILL_CREDENTIAL_SCHEMA,
   OPENAI_CUA_DESCRIPTION,
   OPENAI_CUA_SCHEMA,
+  PLAYWRIGHT_EXECUTE_DESCRIPTION,
+  PLAYWRIGHT_EXECUTE_SCHEMA,
   SCRAPE_SCHEMA,
   SCREENSHOT_SCHEMA,
 } from "./schema";
@@ -135,6 +137,16 @@ export const FILL_CREDENTIAL_TOOL_OPENAI: ChatCompletionTool = {
     name: "fill_credential",
     description: FILL_CREDENTIAL_DESCRIPTION,
     parameters: FILL_CREDENTIAL_SCHEMA,
+    strict: true,
+  },
+};
+
+export const PLAYWRIGHT_EXECUTE_TOOL_OPENAI: ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "playwright_execute",
+    description: PLAYWRIGHT_EXECUTE_DESCRIPTION,
+    parameters: PLAYWRIGHT_EXECUTE_SCHEMA,
     strict: true,
   },
 };

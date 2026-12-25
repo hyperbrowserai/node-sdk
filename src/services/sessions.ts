@@ -31,6 +31,7 @@ import {
 import { BaseService } from "./base";
 import { optionalInteger, optionalNumber } from "./normalize";
 import { SessionRuntimeHandle } from "./session-runtime";
+import { SessionPlaywrightService, SessionReplService } from "./session-code";
 import { WebMCPService } from "./webmcp";
 import { CredentialsService } from "./credentials";
 import { HyperbrowserError } from "../client";
@@ -83,6 +84,8 @@ class SessionEventLogsService extends BaseService {
 
 export class SessionsService extends BaseService {
   public readonly eventLogs: SessionEventLogsService;
+  public readonly playwright: SessionPlaywrightService;
+  public readonly repl: SessionReplService;
   public readonly webmcp: WebMCPService;
   public readonly credentials: CredentialsService;
   public readonly runtimeTimeout: number;
@@ -93,6 +96,8 @@ export class SessionsService extends BaseService {
     this.runtimeTimeout = timeout;
     this.runtimeProxyOverride = runtimeProxyOverride;
     this.eventLogs = new SessionEventLogsService(apiKey, baseUrl, timeout);
+    this.playwright = new SessionPlaywrightService(apiKey, baseUrl, timeout);
+    this.repl = new SessionReplService(apiKey, baseUrl, timeout);
     this.webmcp = new WebMCPService(apiKey, baseUrl, timeout);
     this.credentials = new CredentialsService(apiKey, baseUrl, timeout);
   }
@@ -139,9 +144,7 @@ export class SessionsService extends BaseService {
    */
   async getRuntimeDetail(id: string): Promise<SessionRuntimeDetail> {
     try {
-      const detail = await this.request<SessionRuntimeDetail>(
-        `/sandbox/${encodeURIComponent(id)}`
-      );
+      const detail = await this.request<SessionRuntimeDetail>(`/sandbox/${encodeURIComponent(id)}`);
       return normalizeSessionRuntimeDetail(detail);
     } catch (error) {
       if (error instanceof HyperbrowserError) {
@@ -362,10 +365,7 @@ export class SessionsService extends BaseService {
       controller.abort();
       rejectStreamError?.(streamError);
     };
-    const buildBody = (
-      file: NodeJS.ReadableStream | Buffer,
-      filename: string
-    ): RequestInit => {
+    const buildBody = (file: NodeJS.ReadableStream | Buffer, filename: string): RequestInit => {
       const formData = new FormData();
       formData.on("error", onStreamError);
       if (!Buffer.isBuffer(file)) {
