@@ -79,7 +79,10 @@ export class VaultsService extends BaseService {
     });
   }
 
-  /** Delete a vault. The secrets its entries name are kept. */
+  /**
+   * Delete a vault. The secrets its entries name are kept, except values
+   * collected from your user that no other vault holds: those are deleted too.
+   */
   async delete(vault: string): Promise<VaultDeleteResult> {
     const { id } = await this.resolve(vault);
     return await this.request<VaultDeleteResult>(vaultPath(id), { method: "DELETE" });

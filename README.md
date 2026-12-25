@@ -270,7 +270,9 @@ if (status === "completed") {
   vault can have 20 open links.
 - `allowedOrigins` is required when the vault doesn't have an entry yet. To
   replace a collected login, create another link for the same entries.
-- `successUrl` and `errorUrl` must be on one of your team's redirect origins,
+- Deleting the vault deletes the collected values too, unless another vault
+  holds them.
+- `successUrl` must be on one of your team's redirect origins,
   set in the dashboard.
 - Collected secrets have `browserOnly: true`, and `collectedAs` names the field
   type.

@@ -10,8 +10,6 @@ import {
 import { sleep } from "../utils";
 import { BaseService } from "./base";
 
-/** Failed checks in a row that end a wait, each already retried by `request`. */
-const MAX_POLL_FAILURES = 5;
 const linkPath = (id: string): string => `/collection-links/${encodeURIComponent(id)}`;
 
 /**
@@ -74,31 +72,11 @@ export class CollectionLinksService extends BaseService {
     options: WaitForCollectionLinkOptions = {}
   ): Promise<CollectionLink> {
     const { timeoutMs, pollIntervalMs = 2_000 } = options;
-    if (timeoutMs !== undefined && !(timeoutMs >= 0)) {
-      throw invalidRequest("timeoutMs must not be negative");
-    }
-    if (!(pollIntervalMs > 0)) {
-      throw invalidRequest("pollIntervalMs must be positive");
-    }
     const deadline = timeoutMs === undefined ? Infinity : Date.now() + timeoutMs;
-    let failures = 0;
     for (;;) {
-      try {
-        const link = await this.get(linkId);
-        failures = 0;
-        if (link.status !== "pending") {
-          return link;
-        }
-      } catch (error) {
-        // A wait can last hours, so a brief outage doesn't end it.
-        failures += 1;
-        if (
-          !(error instanceof HyperbrowserError) ||
-          !error.retryable ||
-          failures >= MAX_POLL_FAILURES
-        ) {
-          throw error;
-        }
+      const link = await this.get(linkId);
+      if (link.status !== "pending") {
+        return link;
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {

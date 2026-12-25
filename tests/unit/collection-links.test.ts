@@ -20,7 +20,6 @@ const link = (status: CollectionLinkStatus = "pending"): CollectionLink => ({
     },
   ],
   successUrl: null,
-  errorUrl: null,
   expiresAt: "2030-01-01T00:00:00.000Z",
   completedAt: null,
   createdAt: "2029-12-31T23:30:00.000Z",
@@ -41,8 +40,6 @@ const mockLinks = (...answers: unknown[]) => {
     });
   return { links: vaults.collectionLinks, request };
 };
-
-const outage = () => new HyperbrowserError("unavailable", { statusCode: 503, retryable: true });
 
 describe("collection links", () => {
   test("create takes a vault's name and returns the URL", async () => {
@@ -75,14 +72,14 @@ describe("collection links", () => {
   test.each(["completed", "expired", "revoked"] as const)(
     "waiting returns a link once it is %s",
     async (status) => {
-      const { links, request } = mockLinks(link(), outage(), link(), link(status));
+      const { links, request } = mockLinks(link(), link(), link(status));
       const done = await links.waitForCompletion(LINK_ID, { pollIntervalMs: 1 });
       expect(done.status).toBe(status);
-      expect(request).toHaveBeenCalledTimes(4);
+      expect(request).toHaveBeenCalledTimes(3);
     }
   );
 
-  test("waiting stops at the timeout, on refusals and on lasting outages", async () => {
+  test("waiting stops at the timeout and on errors", async () => {
     await expect(
       mockLinks(link()).links.waitForCompletion(LINK_ID, { pollIntervalMs: 1, timeoutMs: 10 })
     ).rejects.toMatchObject({ code: "wait_timeout" });
@@ -92,12 +89,6 @@ describe("collection links", () => {
       statusCode: 404,
     });
     expect(missing.request).toHaveBeenCalledTimes(1);
-
-    const down = mockLinks(outage());
-    await expect(
-      down.links.waitForCompletion(LINK_ID, { pollIntervalMs: 1 })
-    ).rejects.toMatchObject({ statusCode: 503 });
-    expect(down.request).toHaveBeenCalledTimes(5);
   });
 
   test("the client's timeout reaches collection links", () => {

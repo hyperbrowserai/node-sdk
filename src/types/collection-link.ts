@@ -25,13 +25,10 @@ export interface CreateCollectionLinkParams {
   /** 300-86400. Defaults to 1800. */
   expiresInSeconds?: number;
   /**
-   * Where the page sends your user after submitting, with `linkId` and
-   * `status` added to the query. Its origin must be one of your team's
-   * redirect origins.
+   * Where the page sends your user after submitting, with `linkId` added to
+   * the query. Its origin must be one of your team's redirect origins.
    */
   successUrl?: string;
-  /** Where the page sends your user when the link can't be used. Same rules as `successUrl`. */
-  errorUrl?: string;
 }
 
 export interface CollectionLinkField {
@@ -53,7 +50,6 @@ export interface CollectionLink {
   siteName: string | null;
   fields: CollectionLinkField[];
   successUrl: string | null;
-  errorUrl: string | null;
   expiresAt: string;
   completedAt: string | null;
   createdAt: string;
