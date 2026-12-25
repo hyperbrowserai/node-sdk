@@ -575,6 +575,23 @@ for (;;) {
 `FILL_CREDENTIAL_TOOL_GEMINI` are also exported. `CredentialFillTool` provides
 `geminiToolDefinition` for the credential-fill tool.
 
+## Audit logs
+
+See who did what in your team. This needs an API key with the
+`audit-logs.read` scope, and a plan that includes audit logs.
+
+```typescript
+const { events, nextCursor } = await client.auditLogs.list({
+  start: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+  action: "api-keys.*",
+});
+```
+
+- `list` returns the last 24 hours by default, newest first, at most 100 events
+  a page. Pass `nextCursor` as `cursor`, with the same filters, for the next.
+- A period can be at most 31 days. Requests that only read data are left out
+  unless you pass `includeReads: true`.
+
 ## Usage
 
 ### Playwright

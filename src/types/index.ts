@@ -347,6 +347,13 @@ export {
   VaultUnwrappedEntry,
   VaultReference,
 } from "./vault";
+export type {
+  AuditLogAuthMethod,
+  AuditLogOutcome,
+  AuditLogListParams,
+  AuditLogEvent,
+  AuditLogListResponse,
+} from "./audit-logs";
 export {
   CreateProfileParams,
   ForkProfileParams,
