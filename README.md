@@ -270,9 +270,8 @@ if (status === "completed") {
   vault can have 20 open links.
 - A link asks for a `username`, a `password` and a `totp` setup key, each at most
   once.
-- `allowedOrigins` is required when the vault doesn't have an entry yet, and must
-  be on a site your team is approved for. To replace a collected login, create
-  another link for the same entries.
+- `allowedOrigins` is required when the vault doesn't have an entry yet. To replace
+  a collected login, create another link for the same entries.
 - A collected login belongs to its vault entry and keeps only the newest value.
   Removing the entry or deleting the vault deletes it.
 - Collected secrets have `browserOnly: true`.

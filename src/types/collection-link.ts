@@ -13,8 +13,7 @@ export interface CreateCollectionLinkParams {
   /** 1-3 fields, each with its own entry and type. */
   fields: CollectionFieldParams[];
   /**
-   * Origins the values may be filled into, as `https://host[:port]`; 1-20, on
-   * sites your team is approved for.
+   * Origins the values may be filled into, as `https://host[:port]`; 1-20.
    * Required when the vault doesn't have one of the entries yet. Entries it
    * has keep their origins.
    */
