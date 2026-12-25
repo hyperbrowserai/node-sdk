@@ -136,6 +136,26 @@ test("waits until a recording is saved, or says how far it got", async () => {
   await late;
 });
 
+test("a wait ends on time when a request hangs", async () => {
+  vi.useFakeTimers();
+  respond({ ...recording, status: "processing" });
+  fetchMock.mockImplementation(
+    (_url, { signal }) =>
+      new Promise((_resolve, reject) => {
+        const abort = () => reject(new Error("aborted"));
+        if (signal.aborted) abort();
+        signal.addEventListener("abort", abort);
+      })
+  );
+  const late = expect(
+    recordings.waitUntilComplete("a/b", "rec", { timeoutMs: 2500 })
+  ).rejects.toThrow("Recording rec was not saved within 2500 ms (status: processing)");
+  await vi.advanceTimersByTimeAsync(3500);
+  await late;
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test("a session names its own recording", () => {
   expectTypeOf<SessionDetail["videoRecordingId"]>().toEqualTypeOf<string | null | undefined>();
 });

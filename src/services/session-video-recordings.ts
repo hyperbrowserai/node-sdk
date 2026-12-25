@@ -1,3 +1,4 @@
+import type { RequestInit } from "node-fetch";
 import { HyperbrowserError } from "../error";
 import {
   AddVideoRecordingMarkerParams,
@@ -12,6 +13,8 @@ import { BaseService } from "./base";
 /** Starting waits for the first frame. */
 const MIN_REQUEST_TIMEOUT_MS = 30_000;
 const MIN_DOWNLOAD_TIMEOUT_MS = 600_000;
+/** Lets a wait's last poll, sent as time runs out, be answered. */
+const LAST_POLL_GRACE_MS = 1_000;
 
 /** Record any part of a browser session to an MP4, and mark moments in it. */
 export class SessionVideoRecordingsService extends BaseService {
@@ -90,19 +93,34 @@ export class SessionVideoRecordingsService extends BaseService {
     recordingId: string,
     { timeoutMs = 120_000, pollIntervalMs = 1_000 }: WaitForVideoRecordingOptions = {}
   ): Promise<VideoRecording> {
+    const late = `Recording ${recordingId} was not saved within ${timeoutMs} ms`;
+    let status = "unknown";
     const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const recording = await this.get(sessionId, recordingId);
-      if (recording.status === "completed" || recording.status === "failed") {
-        return recording;
+    // A slow request, or its retries, must not outlast the wait by much.
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), timeoutMs + LAST_POLL_GRACE_MS);
+    try {
+      for (;;) {
+        const recording = await this.request<VideoRecording>(this.path(sessionId, recordingId), {
+          signal: controller.signal as RequestInit["signal"],
+        });
+        status = recording.status;
+        if (status === "completed" || status === "failed") {
+          return recording;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new HyperbrowserError(`${late} (status: ${status})`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remaining)));
       }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new HyperbrowserError(
-          `Recording ${recordingId} was not saved within ${timeoutMs} ms (status: ${recording.status})`
-        );
+    } catch (cause) {
+      if (controller.signal.aborted) {
+        throw new HyperbrowserError(`${late} (status: ${status})`, { cause });
       }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remaining)));
+      throw cause;
+    } finally {
+      clearTimeout(abortTimer);
     }
   }
 }
