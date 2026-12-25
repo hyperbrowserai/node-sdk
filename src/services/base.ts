@@ -12,6 +12,7 @@ import {
   retryDelay,
   shouldRetryGet,
 } from "../retry";
+import type { Credential } from "../workload-identity";
 
 const getRequestId = (response: Response): string | undefined => {
   return response.headers.get("x-request-id") || response.headers.get("request-id") || undefined;
@@ -54,7 +55,7 @@ const errorMessageContext = (errorData: {
 
 export class BaseService {
   constructor(
-    protected readonly apiKey: string,
+    protected readonly apiKey: Credential,
     protected readonly baseUrl: string,
     protected readonly timeout: number = 30000
   ) {}
@@ -120,7 +121,7 @@ export class BaseService {
         ...init,
         timeout: requestTimeout,
         headers: {
-          "x-api-key": this.apiKey,
+          "x-api-key": typeof this.apiKey === "string" ? this.apiKey : await this.apiKey(),
           ...(contentTypeKey && init?.headers
             ? { "content-type": init.headers[contentTypeKey] as string }
             : { "content-type": "application/json" }),

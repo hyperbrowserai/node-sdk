@@ -13,6 +13,7 @@ import { BaseService } from "./base";
 import { sleep } from "../utils";
 import { HyperbrowserError } from "../client";
 import { POLLING_ATTEMPTS, ScrapeJobStatus } from "../types/constants";
+import type { Credential } from "../workload-identity";
 
 export class BatchScrapeService extends BaseService {
   /**
@@ -168,7 +169,7 @@ export class BatchScrapeService extends BaseService {
 export class ScrapeService extends BaseService {
   public readonly batch: BatchScrapeService;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number) {
+  constructor(apiKey: Credential, baseUrl: string, timeout: number) {
     super(apiKey, baseUrl, timeout);
     this.batch = new BatchScrapeService(apiKey, baseUrl, timeout);
   }

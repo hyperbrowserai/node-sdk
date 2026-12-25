@@ -5,12 +5,13 @@ import { WebSearchParams, WebSearchResponse } from "../../types/web/search";
 import { serializeWebOutputs } from "./outputs";
 import { BatchFetchService } from "./batch-fetch";
 import { WebCrawlService } from "./crawl";
+import type { Credential } from "../../workload-identity";
 
 export class WebService extends BaseService {
   public readonly batchFetch: BatchFetchService;
   public readonly crawl: WebCrawlService;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number) {
+  constructor(apiKey: Credential, baseUrl: string, timeout: number) {
     super(apiKey, baseUrl, timeout);
     this.batchFetch = new BatchFetchService(apiKey, baseUrl, timeout);
     this.crawl = new WebCrawlService(apiKey, baseUrl, timeout);
