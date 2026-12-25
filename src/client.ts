@@ -22,6 +22,7 @@ import { SecretsService } from "./services/secrets";
 import { VaultsService } from "./services/vaults";
 
 import { HyperbrowserError } from "./error";
+import { workloadIdentityCredential } from "./workload-identity";
 export { HyperbrowserError } from "./error";
 export type { HyperbrowserErrorOptions, HyperbrowserService } from "./error";
 
@@ -51,11 +52,20 @@ export class HyperbrowserClient {
   public readonly vaults: VaultsService;
 
   constructor(config: HyperbrowserConfig = {}) {
-    const apiKey = config.apiKey || process.env["HYPERBROWSER_API_KEY"];
     const baseUrl =
       config.baseUrl || process.env["HYPERBROWSER_BASE_URL"] || "https://api.hyperbrowser.ai";
     const timeout = config.timeout || 30000;
     const runtimeProxyOverride = config.runtimeProxyOverride?.trim() || undefined;
+    // What the caller passes wins over the environment, and a key over a rule.
+    const envApiKey = config.workloadIdentityRuleId
+      ? undefined
+      : process.env["HYPERBROWSER_API_KEY"];
+    const ruleId =
+      config.workloadIdentityRuleId || process.env["HYPERBROWSER_WORKLOAD_IDENTITY_RULE_ID"];
+    const apiKey =
+      config.apiKey ||
+      envApiKey ||
+      (ruleId && workloadIdentityCredential(ruleId, baseUrl, timeout, config.getIdentityToken));
     if (!apiKey) {
       throw new HyperbrowserError(
         "API key is required - either pass it in config or set HYPERBROWSER_API_KEY environment variable"

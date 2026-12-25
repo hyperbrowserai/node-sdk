@@ -16,6 +16,21 @@ or
 yarn add @hyperbrowser/sdk
 ```
 
+## Workload identity
+
+CI jobs and cloud workloads can sign in with their platform's identity token
+instead of an API key. Set `HYPERBROWSER_WORKLOAD_IDENTITY_RULE_ID` to a rule from
+the dashboard and leave `HYPERBROWSER_API_KEY` unset. On GitHub Actions, also give
+the job the `id-token: write` permission. Elsewhere, set
+`HYPERBROWSER_IDENTITY_TOKEN_FILE` or pass a function:
+
+```typescript
+const client = new Hyperbrowser({
+  workloadIdentityRuleId: "your-rule-id",
+  getIdentityToken: async () => "your-identity-token",
+});
+```
+
 ## WebMCP page tools
 
 Create a session with `enableWebMcp: true` (default: false), then navigate to a page

@@ -82,6 +82,7 @@ import {
 import { retryDelay } from "../retry";
 import { optionalInteger, optionalNumber } from "./normalize";
 import { BaseService } from "./base";
+import type { Credential } from "../workload-identity";
 
 const RUNTIME_SESSION_REFRESH_BUFFER_MS = 60_000;
 /** Runtime waits for secret processes stay well under the request timeout. */
@@ -804,7 +805,7 @@ export class SandboxesService extends BaseService {
   public readonly runtimeTimeout: number;
   public readonly runtimeProxyOverride?: string;
 
-  constructor(apiKey: string, baseUrl: string, timeout: number, runtimeProxyOverride?: string) {
+  constructor(apiKey: Credential, baseUrl: string, timeout: number, runtimeProxyOverride?: string) {
     super(apiKey, baseUrl, timeout);
     this.runtimeTimeout = timeout;
     this.runtimeProxyOverride = runtimeProxyOverride;
