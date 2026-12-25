@@ -89,8 +89,8 @@ test("the request timeout outlasts slow input", async () => {
   expect((await type({ smooth: true }, ".".repeat(100))).timeout).toBeGreaterThanOrEqual(
     10_000 + 52_500
   );
-  // The session never accepts more than 15 minutes of input.
-  expect((await type({ delayMs: 1_000 }, "x".repeat(20_000))).timeout).toBe(10_000 + 900_000);
+  // The session accepts up to an estimated 15 minutes, so 20 leaves room.
+  expect((await type({ delayMs: 1_000 }, "x".repeat(20_000))).timeout).toBe(10_000 + 1_200_000);
 
   const path = [
     { x: 0, y: 0 },
