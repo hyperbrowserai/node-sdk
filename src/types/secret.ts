@@ -78,8 +78,6 @@ export interface Secret {
    * before collection links.
    */
   browserOnly?: boolean;
-  /** The `CollectionFieldType` it was typed as, or null when it wasn't collected. */
-  collectedAs?: string | null;
   /** Bound into every envelope for this secret; the SDK uses it when encrypting. */
   encryptionContext: string;
   /** Null until a value is stored. */

@@ -1,41 +1,32 @@
 /** The input a collection link's page shows. A `"totp"` field takes an authenticator setup key. */
-export type CollectionFieldType = "text" | "email" | "password" | "totp";
+export type CollectionFieldType = "username" | "password" | "totp";
 
 export interface CollectionFieldParams {
   /** The vault entry the value is stored as, such as `"PASSWORD"`. */
   entry: string;
   type: CollectionFieldType;
-  /** Shown above the input; at most 80 characters. */
-  label?: string;
   /** Defaults to true. At least one field must be required. */
   required?: boolean;
 }
 
 export interface CreateCollectionLinkParams {
-  /** 1-16 fields, each with its own entry. */
+  /** 1-3 fields, each with its own entry and type. */
   fields: CollectionFieldParams[];
   /**
-   * Origins the values may be filled into, as `scheme://host[:port]`; 1-20.
+   * Origins the values may be filled into, as `https://host[:port]`; 1-20, on
+   * sites your team is approved for.
    * Required when the vault doesn't have one of the entries yet. Entries it
    * has keep their origins.
    */
   allowedOrigins?: string[];
-  /** The site's name, shown on the page; at most 80 characters. */
-  siteName?: string;
   /** 300-86400. Defaults to 1800. */
   expiresInSeconds?: number;
-  /**
-   * Where the page sends your user after submitting, with `linkId` added to
-   * the query. Its origin must be one of your team's redirect origins.
-   */
-  successUrl?: string;
 }
 
 export interface CollectionLinkField {
   entry: string;
   /** A `CollectionFieldType`, typed as a string for values added later. */
   type: string;
-  label?: string;
   required: boolean;
   allowedOrigins: string[];
 }
@@ -47,9 +38,7 @@ export interface CollectionLink {
   id: string;
   vaultId: string;
   status: CollectionLinkStatus;
-  siteName: string | null;
   fields: CollectionLinkField[];
-  successUrl: string | null;
   expiresAt: string;
   completedAt: string | null;
   createdAt: string;

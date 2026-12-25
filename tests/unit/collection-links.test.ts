@@ -10,7 +10,6 @@ const link = (status: CollectionLinkStatus = "pending"): CollectionLink => ({
   id: LINK_ID,
   vaultId: VAULT_ID,
   status,
-  siteName: null,
   fields: [
     {
       entry: "PASSWORD",
@@ -19,7 +18,6 @@ const link = (status: CollectionLinkStatus = "pending"): CollectionLink => ({
       allowedOrigins: ["https://github.com"],
     },
   ],
-  successUrl: null,
   expiresAt: "2030-01-01T00:00:00.000Z",
   completedAt: null,
   createdAt: "2029-12-31T23:30:00.000Z",

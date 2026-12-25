@@ -237,18 +237,18 @@ await client.vaults.delete("prod-db");
 ### Collect a login from your user
 
 To store a login that belongs to someone else, send them a one-time link to a
-hosted page instead of handling their password yourself. The values are
-encrypted in their browser, no method returns them, and browser sessions can
-only fill them on the allowed origins; sandboxes can't receive them. Managed
-login is enabled per team: apply under Browsers > Managed login in the
-dashboard.
+hosted page. The values are encrypted in their browser, no method returns them,
+and browser sessions can only fill them on the allowed origins; sandboxes can't
+receive them. Your code can still read a value from the page it is filled into,
+so the hosted page tells your user that you can use their account and see what
+they enter. Managed login is enabled per team and site: apply under Browsers >
+Managed login in the dashboard.
 
 ```typescript
 const vault = await client.vaults.create({ name: "customer-42-github" });
 const link = await client.vaults.collectionLinks.create(vault.id, {
-  siteName: "GitHub",
   fields: [
-    { entry: "USERNAME", type: "email" },
+    { entry: "USERNAME", type: "username" },
     { entry: "PASSWORD", type: "password" },
     { entry: "OTP", type: "totp", required: false },
   ],
@@ -268,14 +268,14 @@ if (status === "completed") {
   `list(vault)`, `get(linkId)` and `revoke(linkId)` manage links.
 - Links last 30 minutes unless `expiresInSeconds` (300-86400) says otherwise. A
   vault can have 20 open links.
-- `allowedOrigins` is required when the vault doesn't have an entry yet. To
-  replace a collected login, create another link for the same entries.
-- Deleting the vault deletes the collected values too, unless another vault
-  holds them.
-- `successUrl` must be on one of your team's redirect origins,
-  set in the dashboard.
-- Collected secrets have `browserOnly: true`, and `collectedAs` names the field
-  type.
+- A link asks for a `username`, a `password` and a `totp` setup key, each at most
+  once.
+- `allowedOrigins` is required when the vault doesn't have an entry yet, and must
+  be on a site your team is approved for. To replace a collected login, create
+  another link for the same entries.
+- A collected login belongs to its vault entry and keeps only the newest value.
+  Removing the entry or deleting the vault deletes it.
+- Collected secrets have `browserOnly: true`.
 
 ### 1Password
 
