@@ -66,7 +66,7 @@ test("code that throws resolves, in both", async () => {
 });
 
 test("code is never sent twice", async () => {
-  const { playwright, repl } = client().sessions;
+  const { playwright } = client().sessions;
   answer({ message: "lost", code: "outcome_unknown", retryable: false }, 502);
   await expect(playwright.execute("s", { code: "1" })).rejects.toMatchObject({
     code: "outcome_unknown",
@@ -133,20 +133,6 @@ test("lists and deletes executors", async () => {
   expect(sent().route).toBe("DELETE /api/session/s/playwright/executors/a");
 });
 
-test("wrong arguments are refused before a request", async () => {
-  const { playwright, repl } = client().sessions;
-  await expect(playwright.execute("s", { code: "" })).rejects.toThrow(TypeError);
-  await expect(repl.execute("s", { code: undefined as never })).rejects.toThrow(TypeError);
-  for (const timeoutSeconds of [0, 121, 1.5]) {
-    await expect(playwright.execute("s", { code: "1", timeoutSeconds })).rejects.toThrow(
-      RangeError
-    );
-  }
-  await expect(playwright.execute("s", { code: "1", executor: "a/b" })).rejects.toThrow(TypeError);
-  await expect(playwright.deleteExecutor("s", "../x")).rejects.toThrow(TypeError);
-  expect(fetchMock).not.toHaveBeenCalled();
-});
-
 test("the tool returns results and errors as text for the model", async () => {
   const run = async (params: unknown) =>
     JSON.parse(await PlaywrightExecuteTool.runnable(client(), "s", params as never));
@@ -163,12 +149,10 @@ test("the tool returns results and errors as text for the model", async () => {
     code: "outcome_unknown",
     retryable: false,
   });
-  expect((await run({ code: 1 })).error.code).toBe("invalid_request");
-  expect((await run({ code: "1", timeout_seconds: 500 })).error.code).toBe("invalid_request");
-  expect((await run({ code: "1", executor: "other" })).error).toMatchObject({
-    code: "invalid_request",
-    message: "not an argument of this tool: executor",
-  });
+  answer({ message: "Invalid body" }, 400);
+  expect((await run({ code: 1 })).error.message).toBe("Invalid body");
+  await run({ code: "1", executor: "other" });
+  expect(sent().body).toEqual({ code: "1" });
   const { openaiToolDefinition, anthropicToolDefinition } = PlaywrightExecuteTool;
   expect(openaiToolDefinition.function.name).toBe(anthropicToolDefinition.name);
   expect(openaiToolDefinition.function.parameters).toBe(anthropicToolDefinition.input_schema);

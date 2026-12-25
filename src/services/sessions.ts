@@ -144,7 +144,9 @@ export class SessionsService extends BaseService {
    */
   async getRuntimeDetail(id: string): Promise<SessionRuntimeDetail> {
     try {
-      const detail = await this.request<SessionRuntimeDetail>(`/sandbox/${encodeURIComponent(id)}`);
+      const detail = await this.request<SessionRuntimeDetail>(
+        `/sandbox/${encodeURIComponent(id)}`
+      );
       return normalizeSessionRuntimeDetail(detail);
     } catch (error) {
       if (error instanceof HyperbrowserError) {
@@ -365,7 +367,10 @@ export class SessionsService extends BaseService {
       controller.abort();
       rejectStreamError?.(streamError);
     };
-    const buildBody = (file: NodeJS.ReadableStream | Buffer, filename: string): RequestInit => {
+    const buildBody = (
+      file: NodeJS.ReadableStream | Buffer,
+      filename: string
+    ): RequestInit => {
       const formData = new FormData();
       formData.on("error", onStreamError);
       if (!Buffer.isBuffer(file)) {

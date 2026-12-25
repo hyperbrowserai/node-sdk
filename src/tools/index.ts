@@ -113,7 +113,10 @@ export class WebsiteExtractTool {
   static openaiToolDefinition = EXTRACT_TOOL_OPENAI;
   static anthropicToolDefinition = EXTRACT_TOOL_ANTHROPIC;
 
-  static async runnable(hb: HyperbrowserClient, params: WebsiteExtractToolParams): Promise<string> {
+  static async runnable(
+    hb: HyperbrowserClient,
+    params: WebsiteExtractToolParams
+  ): Promise<string> {
     const requestParams: StartExtractJobParams =
       typeof params.schema === "string"
         ? { ...params, schema: params.schema ? JSON.parse(params.schema) : undefined }
@@ -220,8 +223,8 @@ export class PlaywrightExecuteTool {
 
   /**
    * Run a `playwright_execute` call in `sessionId` and return the result as
-   * JSON text for the model. API errors, and arguments the model got wrong,
-   * come back as `{"error": {"code", "message", "retryable", "details"}}`.
+   * JSON text for the model. API errors come back as
+   * `{"error": {"code", "message", "retryable", "details"}}`.
    */
   static async runnable(
     hb: HyperbrowserClient,
@@ -229,14 +232,8 @@ export class PlaywrightExecuteTool {
     params: PlaywrightExecuteToolParams
   ): Promise<string> {
     try {
-      const { code, timeout_seconds: timeoutSeconds, ...others } = params;
-      // `executor` too: the application picks one, not the model.
-      const unknown = Object.entries(others).filter(([, value]) => value != null);
-      if (unknown.length > 0) {
-        throw new TypeError(
-          `not an argument of this tool: ${unknown.map(([key]) => key).join(", ")}`
-        );
-      }
+      // Only what the tool offers: the application picks the executor, not the model.
+      const { code, timeout_seconds: timeoutSeconds } = params;
       return JSON.stringify(
         await hb.sessions.playwright.execute(sessionId, {
           code,
@@ -244,20 +241,10 @@ export class PlaywrightExecuteTool {
         })
       );
     } catch (error) {
-      if (error instanceof HyperbrowserError) {
-        return errorText(error);
+      if (!(error instanceof HyperbrowserError)) {
+        throw error;
       }
-      if (error instanceof TypeError || error instanceof RangeError) {
-        return JSON.stringify({
-          error: {
-            code: "invalid_request",
-            message: error.message,
-            retryable: false,
-            details: null,
-          },
-        });
-      }
-      throw error;
+      return errorText(error);
     }
   }
 }
