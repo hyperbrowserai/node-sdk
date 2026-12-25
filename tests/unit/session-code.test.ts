@@ -32,21 +32,20 @@ afterEach(() => fetchMock.mockReset());
 test("runs Playwright code and types its result", async () => {
   const response = {
     success: true,
+    ran: true,
     result: { snake_key: 1 },
-    executor: "a",
     tab: { targetId: "t", url: "https://a.test/", created: false },
   };
   answer(response);
   const result = await client().sessions.playwright.execute<{ snake_key: number }>("s/1", {
     code: "return 1",
-    executor: "a",
     timeoutSeconds: 120,
   });
   expect(result).toEqual(response);
   expectTypeOf(result.result).toEqualTypeOf<{ snake_key: number } | undefined>();
   expect(sent()).toEqual({
     route: "POST /api/session/s%2F1/playwright/execute",
-    body: { code: "return 1", executor: "a", timeoutSeconds: 120 },
+    body: { code: "return 1", timeoutSeconds: 120 },
     timeout: 155_000,
   });
 });
@@ -125,16 +124,6 @@ test("a request that did not run keeps its own error", async () => {
   expect(await code()).toBe("code_runtime_failed");
 });
 
-test("lists and deletes executors", async () => {
-  const { playwright } = client().sessions;
-  answer({ executors: [{ name: "default", state: "idle" }], playwrightVersion: "1.63.0" });
-  expect((await playwright.listExecutors("s")).executors[0].name).toBe("default");
-  expect(sent().route).toBe("GET /api/session/s/playwright/executors");
-  fetchMock.mockResolvedValue(new Response(undefined, { status: 204 }));
-  expect(await playwright.deleteExecutor("s", "a")).toBeUndefined();
-  expect(sent().route).toBe("DELETE /api/session/s/playwright/executors/a");
-});
-
 test("the tool returns results and errors as text for the model", async () => {
   const run = async (params: unknown) =>
     JSON.parse(await PlaywrightExecuteTool.runnable(client(), "s", params as never));
@@ -155,7 +144,7 @@ test("the tool returns results and errors as text for the model", async () => {
   });
   answer({ message: "Invalid body" }, 400);
   expect((await run({ code: 1 })).error.message).toBe("Invalid body");
-  await run({ code: "1", executor: "other" });
+  await run({ code: "1", other: "x" });
   expect(sent().body).toEqual({ code: "1" });
   const { openaiToolDefinition, anthropicToolDefinition } = PlaywrightExecuteTool;
   expect(openaiToolDefinition.function.name).toBe(anthropicToolDefinition.name);

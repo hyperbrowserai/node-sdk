@@ -1,7 +1,6 @@
 import {
   PlaywrightExecuteParams,
   PlaywrightExecuteResponse,
-  PlaywrightExecutorsResponse,
   ReplExecuteParams,
   ReplExecuteResponse,
 } from "../types/session-code";
@@ -9,7 +8,6 @@ import { HyperbrowserError } from "../error";
 import { BaseService } from "./base";
 
 const DEFAULT_TIMEOUT_SECONDS = 60;
-const CONTROL_TIMEOUT_MS = 40_000;
 
 /** Failures to connect: the code never left this machine. */
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
@@ -85,21 +83,6 @@ export class SessionPlaywrightService extends SessionCodeService {
     params: PlaywrightExecuteParams
   ): Promise<PlaywrightExecuteResponse<T>> {
     return this.run(sessionId, "/playwright/execute", params);
-  }
-
-  /** List the session's executors. */
-  async listExecutors(sessionId: string): Promise<PlaywrightExecutorsResponse> {
-    return this.request(`/session/${encodeURIComponent(sessionId)}/playwright/executors`, {
-      timeout: Math.max(this.timeout, CONTROL_TIMEOUT_MS),
-    });
-  }
-
-  /** Stop an executor, along with code it is running, and close its tab. */
-  async deleteExecutor(sessionId: string, name: string): Promise<void> {
-    await this.request(
-      `/session/${encodeURIComponent(sessionId)}/playwright/executors/${encodeURIComponent(name)}`,
-      { method: "DELETE", timeout: Math.max(this.timeout, CONTROL_TIMEOUT_MS) }
-    );
   }
 }
 

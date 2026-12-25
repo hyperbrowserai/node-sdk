@@ -116,10 +116,7 @@ export class WebsiteExtractTool {
   static openaiToolDefinition = EXTRACT_TOOL_OPENAI;
   static anthropicToolDefinition = EXTRACT_TOOL_ANTHROPIC;
 
-  static async runnable(
-    hb: HyperbrowserClient,
-    params: WebsiteExtractToolParams
-  ): Promise<string> {
+  static async runnable(hb: HyperbrowserClient, params: WebsiteExtractToolParams): Promise<string> {
     const requestParams: StartExtractJobParams =
       typeof params.schema === "string"
         ? { ...params, schema: params.schema ? JSON.parse(params.schema) : undefined }
@@ -235,7 +232,7 @@ export class PlaywrightExecuteTool {
     params: PlaywrightExecuteToolParams
   ): Promise<string> {
     try {
-      // Only what the tool offers: the application picks the executor, not the model.
+      // Only what the tool offers.
       const { code, timeout_seconds: timeoutSeconds } = params;
       const targetId = params.target_id ?? params.targetId;
       return JSON.stringify(
