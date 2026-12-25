@@ -50,20 +50,13 @@ test("runs Playwright code and types its result", async () => {
   });
 });
 
-test("code that throws resolves, in both", async () => {
+test("code that throws resolves", async () => {
   answer({ success: false, error: { name: "Error", message: "no" } });
-  const { playwright, repl } = client().sessions;
-  expect((await playwright.execute("s", { code: "throw 1" })).success).toBe(false);
+  const { playwright } = client().sessions;
+  expect((await playwright.execute("s", { code: "throw 1" })).error?.message).toBe("no");
   expect(sent().timeout).toBe(95_000);
-  expect(
-    (await repl.execute("s", { code: "throw 1", reset: true, targetId: "t" })).error?.message
-  ).toBe("no");
-  expect(sent()).toMatchObject({
-    route: "POST /api/session/s/repl",
-    body: { code: "throw 1", reset: true, targetId: "t" },
-  });
-  await client(200_000).sessions.repl.reset("s");
-  expect(sent()).toMatchObject({ body: { reset: true }, timeout: 200_000 });
+  await client(200_000).sessions.playwright.execute("s", { code: "1", targetId: "t" });
+  expect(sent()).toMatchObject({ body: { code: "1", targetId: "t" }, timeout: 200_000 });
 });
 
 test("code is never sent twice", async () => {
@@ -81,7 +74,7 @@ const networkError = (code: string) => async () => {
 };
 
 test("an outcome that was lost is unknown", async () => {
-  const { playwright, repl } = client().sessions;
+  const { playwright } = client().sessions;
   const lost = [
     async () => new Response(JSON.stringify({ message: "busy" }), { status: 503 }),
     async () => new Response("<html>", { status: 504 }),
@@ -96,15 +89,12 @@ test("an outcome that was lost is unknown", async () => {
   ];
   for (const outcome of lost) {
     fetchMock.mockImplementation(outcome);
-    for (const run of [
-      () => playwright.execute("s", { code: "1" }),
-      () => repl.execute("s", { code: "1" }),
-      () => repl.reset("s"),
-    ]) {
-      await expect(run()).rejects.toMatchObject({ code: "outcome_unknown", retryable: false });
-    }
+    await expect(playwright.execute("s", { code: "1" })).rejects.toMatchObject({
+      code: "outcome_unknown",
+      retryable: false,
+    });
   }
-  expect(fetchMock).toHaveBeenCalledTimes(lost.length * 3);
+  expect(fetchMock).toHaveBeenCalledTimes(lost.length);
 });
 
 test("a request that did not run keeps its own error", async () => {
