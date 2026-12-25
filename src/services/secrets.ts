@@ -20,6 +20,7 @@ import {
   SecretDetail,
   SecretListParams,
   SecretListResponse,
+  SecretMetadataInput,
   SecretsPublicKey,
   SecretValue,
   SecretVersion,
@@ -40,6 +41,35 @@ const NAME_LOOKUP_LIMIT = MAX_LIST_LIMIT;
 const secretPath = (id: string): string => `/secrets/${encodeURIComponent(id)}`;
 
 const isCustomerProtected = (secret: Secret): boolean => secret.protection === "customer";
+
+// Check the known fields while preserving additional metadata for the API.
+function validateMetadata(metadata: SecretMetadataInput, allowedOrigins?: string[] | null) {
+  if (!isPlainObject(metadata)) throw invalidRequest("Secret metadata must be an object");
+  if (allowedOrigins != null && metadata.browser != null) {
+    throw invalidRequest("Pass allowedOrigins or metadata.browser, not both");
+  }
+  const browser = allowedOrigins == null ? metadata.browser : { allowedOrigins };
+  if (browser == null) return;
+  if (
+    !isPlainObject(browser) ||
+    !Array.isArray(browser.allowedOrigins) ||
+    browser.allowedOrigins.some((origin) => typeof origin !== "string")
+  ) {
+    throw invalidRequest("metadata.browser.allowedOrigins must be an array of strings");
+  }
+  return browser;
+}
+
+const withoutNulls = (fields: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null));
+
+function createSecretMetadata({ metadata, allowedOrigins }: CreateSecretParams) {
+  if (metadata == null && allowedOrigins == null) return undefined;
+  const browser = validateMetadata(metadata ?? {}, allowedOrigins);
+  const fields = withoutNulls(metadata ?? {});
+  if (browser) fields.browser = withoutNulls(browser);
+  return fields;
+}
 
 /** Throws unless `version` is a version number, or `"latest"` where allowed. */
 const assertVersion = (version: unknown, allowLatest: boolean): void => {
@@ -118,8 +148,7 @@ export class SecretsService extends BaseService {
    * empty secret behind.
    */
   async create(params: CreateSecretParams): Promise<Secret> {
-    const { name, description, type, allowedOrigins, value, customerKey } =
-      params ?? ({} as CreateSecretParams);
+    const { name, description, type, value, customerKey } = params ?? ({} as CreateSecretParams);
     if (typeof name !== "string" || !SECRET_NAME_PATTERN.test(name)) {
       throw new HyperbrowserError(
         "Secret name must be 1-128 letters, digits, '_' or '-', starting with a letter or digit"
@@ -143,16 +172,16 @@ export class SecretsService extends BaseService {
         "A customer-protected secret's value is wrapped with your own key: pass customerKey"
       );
     }
+    const createMetadata = createSecretMetadata(params);
     const plaintext = value === undefined ? undefined : secretPlaintext(type ?? "secret", value);
     const sealer =
       plaintext === undefined ? undefined : SecretsSealer.fromPublicKey(await this.getPublicKey());
-    const metadata = allowedOrigins === undefined ? undefined : { browser: { allowedOrigins } };
 
     let secret: Secret;
     try {
       secret = await this.request<Secret>("/secrets", {
         method: "POST",
-        body: JSON.stringify({ name, description, type, metadata, protection }),
+        body: JSON.stringify({ name, description, type, metadata: createMetadata, protection }),
       });
     } catch (error) {
       return rethrow(error, `Failed to create secret ${name}`);
@@ -196,13 +225,12 @@ export class SecretsService extends BaseService {
    * the stored ones, `null` removes a member, and members not sent are kept.
    */
   async update(secret: string, params: UpdateSecretParams): Promise<Secret> {
-    const { description, metadata } = params ?? ({} as UpdateSecretParams);
+    const description = params?.description;
+    const metadata = params?.metadata ?? undefined;
     if (description === undefined && metadata === undefined) {
       throw invalidRequest("Pass a description or metadata to update");
     }
-    if (metadata !== undefined && !isPlainObject(metadata)) {
-      throw invalidRequest("Secret metadata must be an object");
-    }
+    if (metadata !== undefined) validateMetadata(metadata);
     try {
       const { id } = await this.resolve(secret);
       return await this.request<Secret>(secretPath(id), {

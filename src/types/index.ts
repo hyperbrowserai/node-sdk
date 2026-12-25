@@ -179,11 +179,15 @@ export {
 } from "./session";
 export {
   SandboxStatus,
+  SandboxGpuType,
+  SandboxWaitUntilReadyOptions,
   SandboxRuntimeTarget,
   SandboxNetworkPolicy,
   SandboxNetworkPolicyPatch,
   SandboxNetworkUpdateResult,
   Sandbox,
+  FirecrackerSandbox,
+  GpuSandbox,
   SandboxDetail,
   SandboxVolumeMountType,
   SandboxVolumeMount,
@@ -293,6 +297,7 @@ export {
   SecretProtection,
   SecretBrowserMetadata,
   SecretMetadata,
+  SecretMetadataInput,
   UpdateSecretMetadata,
   SecretsPublicKey,
   SecretsPublicKeyJwk,

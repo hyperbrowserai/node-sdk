@@ -4,7 +4,23 @@ import { SessionRegion } from "./constants";
 import { SessionLaunchState, SessionStatus } from "./session";
 import type { VaultReference } from "./vault";
 
-export type SandboxStatus = SessionStatus;
+export type SandboxStatus = SessionStatus | "stopping" | "provisioning";
+
+export const SANDBOX_GPU_TYPES = [
+  "L4", "A10G", "L40S", "L40", "H100", "H200", "B200", "B300",
+  "A100-40GB", "A100-80GB", "RTX-PRO-6000",
+] as const;
+
+export type SandboxGpuType = (typeof SANDBOX_GPU_TYPES)[number];
+
+export interface SandboxWaitUntilReadyOptions {
+  /** Seconds to wait; `null` means no deadline. Defaults to 20 minutes. */
+  timeout?: number | null;
+  /** Initial seconds between polls. Defaults to 3 and backs off up to 15. */
+  pollInterval?: number;
+  /** Cancel the wait without stopping the sandbox. */
+  signal?: AbortSignal;
+}
 
 export interface SandboxNetworkPolicy {
   allowInternetAccess?: boolean | null;
@@ -28,8 +44,11 @@ export interface SandboxRuntimeTarget {
   baseUrl: string;
 }
 
-export interface Sandbox {
-  runtimeClass?: "firecracker" | "gvisor-cpu";
+interface SandboxBase {
+  gpuType?: SandboxGpuType | null;
+  gpuCount?: number | null;
+  preempt?: boolean | null;
+  recordingEnabled?: boolean;
   capabilities?: {
     commands: boolean;
     files: boolean;
@@ -39,11 +58,12 @@ export interface Sandbox {
     volumes: boolean;
     exposedPorts: boolean;
     internetAccess: boolean;
-    writableStorage: "memory";
+    networkFiltering?: boolean;
+    liveNetworkUpdates?: boolean;
+    writableStorage: "memory" | "disk";
   };
   id: string;
   teamId: string;
-  status: SandboxStatus;
   endTime?: number | null;
   startTime?: number | null;
   createdAt: string;
@@ -64,7 +84,6 @@ export interface Sandbox {
   diskMiB?: number | null;
   timeoutMinutes?: number | null;
   network?: SandboxNetworkPolicy | null;
-  runtime: SandboxRuntimeTarget;
   exposedPorts: SandboxExposeResult[];
   /**
    * Secrets were delivered into the sandbox, or it was restored from a
@@ -73,12 +92,27 @@ export interface Sandbox {
   containsSecrets?: boolean;
 }
 
-export interface SandboxDetail extends Sandbox {
+export interface FirecrackerSandbox extends SandboxBase {
+  runtimeClass?: "firecracker";
+  status: SessionStatus | "stopping";
+  runtime: SandboxRuntimeTarget;
+}
+
+export interface GpuSandbox extends SandboxBase {
+  runtimeClass: "gvisor-cpu";
+  status: SandboxStatus;
+  /** May be absent during provisioning or if provisioning ended without a runtime. */
+  runtime: SandboxRuntimeTarget | null;
+}
+
+export type Sandbox = FirecrackerSandbox | GpuSandbox;
+
+export type SandboxDetail = Sandbox & {
   token: string | null;
   tokenExpiresAt: string | null;
   /** On create with `secrets`, `vault` or `onePassword`: what the startup command received. */
   startupSecrets?: SandboxResolvedSecret[];
-}
+};
 
 export type SandboxVolumeMountType = "rw" | "ro";
 
@@ -202,6 +236,9 @@ export type CreateSandboxParams =
       cpu?: never;
       memoryMiB?: never;
       diskMiB?: never;
+      gpu?: never;
+      gpuCount?: never;
+      preempt?: never;
       secrets?: never;
       vault?: never;
       onePassword?: never;
@@ -214,6 +251,9 @@ export type CreateSandboxParams =
       cpu?: number;
       memoryMiB?: number;
       diskMiB?: number;
+      gpu?: SandboxGpuType;
+      gpuCount?: number;
+      preempt?: boolean;
       /**
        * Secrets for the image's startup command only; requires the API key's
        * `secrets.use` scope and is not supported with `runtimeClass:
@@ -231,7 +271,8 @@ export type CreateSandboxParams =
     });
 
 export interface SandboxListParams {
-  status?: SandboxStatus;
+  /** The active filter also returns GPU sandboxes that are still provisioning. */
+  status?: SessionStatus;
   start?: number;
   end?: number;
   search?: string;
@@ -263,6 +304,7 @@ export interface SandboxImageSummary {
   imageInit?: SandboxImageInit | Record<string, unknown> | null;
   uploaded: boolean;
   ready?: boolean | null;
+  gpuImageReady?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -358,6 +400,11 @@ export interface SandboxImageBuildUpload {
 }
 
 export interface SandboxImageBuild {
+  enableGPUBuilds?: boolean;
+  imageReady?: boolean;
+  uploaded?: boolean;
+  gpuUploaded?: boolean;
+  gpuImageReady?: boolean;
   id: string;
   teamId?: string | null;
   userId?: string | null;
@@ -417,6 +464,7 @@ export interface SandboxDockerImageManifest {
 }
 
 export interface CreateSandboxImageBuildParams {
+  enableGpuBuilds?: boolean;
   imageName: string;
   inputSha256: string;
   inputSizeBytes: number;
@@ -476,6 +524,7 @@ export interface SandboxImageBuildResolution {
 }
 
 export interface SandboxImageBuildWaitOptions {
+  enableGpuBuilds?: boolean;
   signal?: AbortSignal;
   /** Seconds between status polls. Defaults to 3. */
   pollInterval?: number;
@@ -484,6 +533,7 @@ export interface SandboxImageBuildWaitOptions {
 }
 
 interface SandboxImageBuildCommonOptions {
+  enableGpuBuilds?: boolean;
   /** Cancel this caller's polling; accepted builds and uploads continue independently. */
   signal?: AbortSignal;
   imageName: string;
@@ -520,6 +570,7 @@ export interface BuildSandboxImageFromDockerfileOptions extends SandboxImageBuil
 }
 
 export interface GetOrBuildSandboxImageOptions {
+  enableGpuBuilds?: boolean;
   /** Cancel this caller's polling; accepted builds and uploads continue independently. */
   signal?: AbortSignal;
   contextPath?: string;

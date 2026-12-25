@@ -14,6 +14,7 @@ export interface ImageBuildNameOptions {
   platform?: string;
   imageInit?: SandboxImageInit;
   imageConfigUser?: string;
+  enableGpuBuilds?: boolean;
 }
 
 const normalizeInitEnv = (env: Record<string, string> | undefined) =>
@@ -76,6 +77,9 @@ export const imageBuildName = (options: ImageBuildNameOptions): string => {
     throw new Error("source must be 'dockerfile' or 'prebuilt'");
   }
   const identityOptions: Record<string, unknown> = {};
+  if (options.enableGpuBuilds) {
+    identityOptions.enableGPUBuilds = true;
+  }
   const initialization = normalizeImageInit(options.imageInit);
   if (initialization !== undefined && Object.keys(initialization).length > 0) {
     identityOptions.imageInit = initialization;
@@ -109,7 +113,8 @@ const IMAGE_BUILD_STATUSES = new Set([
 export const matchingImageBuild = (
   error: HyperbrowserError,
   imageName: string,
-  inputFormat: string
+  inputFormat: string,
+  enableGpuBuilds?: boolean
 ): SandboxImageBuild | null => {
   if (error.statusCode !== 409 || error.code !== "image_build_in_progress") {
     return null;
@@ -138,14 +143,17 @@ export const matchingImageBuild = (
     return null;
   }
   const build = data as unknown as SandboxImageBuild;
-  if (build.imageName !== imageName) {
+  if (build.imageName !== imageName || (enableGpuBuilds && !build.enableGPUBuilds)) {
     return null;
   }
   return build;
 };
 
-export const completedImageId = (build: SandboxImageBuild): string | undefined => {
-  if (build.status !== "completed") {
+export const isImageBuildReady = (build: SandboxImageBuild, enableGpuBuilds?: boolean): boolean =>
+  build.status === "completed" && (!(enableGpuBuilds || build.enableGPUBuilds) || build.gpuImageReady === true);
+
+export const completedImageId = (build: SandboxImageBuild, enableGpuBuilds?: boolean): string | undefined => {
+  if (!isImageBuildReady(build, enableGpuBuilds)) {
     return undefined;
   }
   if (!build.imageId) {
