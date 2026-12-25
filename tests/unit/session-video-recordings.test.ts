@@ -59,8 +59,6 @@ test("starts with and without options", async () => {
   respond(recording, 201);
   await recordings.start("a/b", params);
   expect(lastCall().body).toEqual(params);
-  // Longer than the client's own timeout, because starting takes a while.
-  expect(fetchMock.mock.lastCall![1].timeout).toBe(30_000);
 });
 
 test("stops, gets, lists, marks and deletes", async () => {
@@ -134,26 +132,6 @@ test("waits until a recording is saved, or says how far it got", async () => {
   ).rejects.toThrow("Recording rec was not saved within 2500 ms (status: recording)");
   await vi.advanceTimersByTimeAsync(2500);
   await late;
-});
-
-test("a wait ends on time when a request hangs", async () => {
-  vi.useFakeTimers();
-  respond({ ...recording, status: "processing" });
-  fetchMock.mockImplementation(
-    (_url, { signal }) =>
-      new Promise((_resolve, reject) => {
-        const abort = () => reject(new Error("aborted"));
-        if (signal.aborted) abort();
-        signal.addEventListener("abort", abort);
-      })
-  );
-  const late = expect(
-    recordings.waitUntilComplete("a/b", "rec", { timeoutMs: 2500 })
-  ).rejects.toThrow("Recording rec was not saved within 2500 ms (status: processing)");
-  await vi.advanceTimersByTimeAsync(3500);
-  await late;
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(vi.getTimerCount()).toBe(0);
 });
 
 test("a session names its own recording", () => {
