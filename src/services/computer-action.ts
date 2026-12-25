@@ -12,11 +12,14 @@ import {
 import { BaseService } from "./base";
 import { HyperbrowserError } from "../client";
 
-/** The longest an action may run; the session refuses anything longer. */
-const MAX_ACTION_DURATION_MS = 15 * 60 * 1000;
+/**
+ * The session refuses an action it estimates at over 15 minutes. The estimate
+ * is an average, so an accepted one can take somewhat longer.
+ */
+const MAX_ACTION_DURATION_MS = 20 * 60 * 1000;
 /** The longest a smooth move takes when the caller doesn't set a duration. */
 const MAX_AUTOMATIC_MOVE_MS = 2_000;
-/** More than the average pause after any character of smooth typing. */
+/** More than the average pause after any character of smooth typing, typos included. */
 const SMOOTH_CHARACTER_MS = 600;
 /** What sending one character costs on top of the caller's own delay. */
 const CHARACTER_OVERHEAD_MS = 50;
@@ -30,7 +33,7 @@ const inputDurationMs = (params: ComputerActionParams): number => {
   if (params.action === ComputerAction.TYPE_TEXT) {
     if (params.smooth) {
       duration = params.text.length * SMOOTH_CHARACTER_MS;
-    } else if (params.delayMs) {
+    } else if (params.delayMs !== undefined) {
       duration = params.text.length * (params.delayMs + CHARACTER_OVERHEAD_MS);
     }
   } else if ("smooth" in params && params.smooth) {
