@@ -154,7 +154,9 @@ export class SessionTelemetryService extends BaseService {
           failure.statusCode !== undefined &&
           failure.statusCode < 500 &&
           failure.statusCode !== 429;
-        if (refused || !connected || !reconnect) throw failure;
+        // An event that can't be parsed would only be sent again.
+        const unreadable = error instanceof SyntaxError;
+        if (refused || unreadable || !connected || !reconnect) throw failure;
       } finally {
         clearTimeout(idle);
         signal?.removeEventListener("abort", abort);

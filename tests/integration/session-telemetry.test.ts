@@ -50,7 +50,11 @@ const status =
 /** Answers the nth request with the nth reply, and records the requests. */
 async function withReplies(
   replies: Reply[],
-  run: (client: HyperbrowserClient, requests: string[], api: Awaited<ReturnType<typeof localHTTP>>) => Promise<void>
+  run: (
+    client: HyperbrowserClient,
+    requests: string[],
+    api: Awaited<ReturnType<typeof localHTTP>>
+  ) => Promise<void>
 ) {
   const requests: string[] = [];
   const handler: RequestListener = async (req, res) => {
@@ -70,7 +74,8 @@ async function withReplies(
 
 const collect = async (client: HyperbrowserClient, params?: SessionTelemetryStreamParams) => {
   const received: number[] = [];
-  for await (const { seq } of client.sessions.telemetry.stream("session-1", params)) received.push(seq);
+  for await (const { seq } of client.sessions.telemetry.stream("session-1", params))
+    received.push(seq);
   return received;
 };
 const PATH = "GET /api/session/session-1/telemetry/stream";
@@ -90,7 +95,12 @@ describe("sessions.telemetry.stream", () => {
         // Goes silent.
         sse(frame(9), () => {}),
         // Split inside a character; ends past events the filter left out.
-        sse([Buffer.from(": ping\n\n"), accented.subarray(0, split), accented.subarray(split), Buffer.from("id: 14\n\n")]),
+        sse([
+          Buffer.from(": ping\n\n"),
+          accented.subarray(0, split),
+          accented.subarray(split),
+          Buffer.from("id: 14\n\n"),
+        ]),
         status(204),
       ],
       async (client, requests) => {
@@ -121,25 +131,44 @@ describe("sessions.telemetry.stream", () => {
     });
   });
 
-  test("gives up after ten failures in a row", async () => {
-    await withReplies([sse(frame(1), drop), ...Array(10).fill(status(503))], async (client, requests) => {
-      await expect(collect(client)).rejects.toMatchObject({ statusCode: 503 });
-      expect(requests).toHaveLength(11);
+  test("an event that can't be parsed is thrown, not retried", async () => {
+    await withReplies([sse("id: 43\ndata: {\n\n")], async (client, requests) => {
+      await expect(collect(client, { lastEventId: 42 })).rejects.toBeInstanceOf(HyperbrowserError);
+      expect(requests).toHaveLength(1);
     });
   });
 
+  test("gives up after ten failures in a row", async () => {
+    await withReplies(
+      [sse(frame(1), drop), ...Array(10).fill(status(503))],
+      async (client, requests) => {
+        await expect(collect(client)).rejects.toMatchObject({ statusCode: 503 });
+        expect(requests).toHaveLength(11);
+      }
+    );
+  });
+
   test("a connection dropped at once is resumed, and starts the count over", async () => {
-    await withReplies([sse(": ping\n\n", drop), sse(frame(43)), status(204)], async (client, requests) => {
-      await expect(collect(client, { lastEventId: 42 })).resolves.toEqual([43]);
-      expect(requests).toEqual([42, 42, 43].map((id) => `${PATH}?lastEventId=${id}`));
-    });
+    await withReplies(
+      [sse(": ping\n\n", drop), sse(frame(43)), status(204)],
+      async (client, requests) => {
+        await expect(collect(client, { lastEventId: 42 })).resolves.toEqual([43]);
+        expect(requests).toEqual([42, 42, 43].map((id) => `${PATH}?lastEventId=${id}`));
+      }
+    );
     // There is no position to resume from yet.
     await withReplies([sse(": ping\n\n")], async (client, requests) => {
       await expect(collect(client)).rejects.toThrow("before it started");
       expect(requests).toHaveLength(1);
     });
     const failures = Array(9).fill(status(503));
-    const replies = [sse(frame(1), drop), ...failures, sse(": ping\n\n", drop), ...failures, status(204)];
+    const replies = [
+      sse(frame(1), drop),
+      ...failures,
+      sse(": ping\n\n", drop),
+      ...failures,
+      status(204),
+    ];
     await withReplies(replies, async (client) => {
       await expect(collect(client)).resolves.toEqual([1]);
     });
@@ -165,7 +194,9 @@ describe("sessions.telemetry.stream", () => {
       const controller = new AbortController();
       const received: number[] = [];
       const reading = (async () => {
-        for await (const { seq } of client.sessions.telemetry.stream("session-1", { signal: controller.signal })) {
+        for await (const { seq } of client.sessions.telemetry.stream("session-1", {
+          signal: controller.signal,
+        })) {
           received.push(seq);
           if (seq === 2) setTimeout(() => controller.abort(), 10);
         }
@@ -190,21 +221,42 @@ describe("sessions.telemetry.stream", () => {
 });
 
 test("reads recent events, console logs and network calls", async () => {
-  const page = { events: [event(3)], nextSeq: 3, hasMore: false, oldestSeq: 1, bufferExpired: false };
+  const page = {
+    events: [event(3)],
+    nextSeq: 3,
+    hasMore: false,
+    oldestSeq: 1,
+    bufferExpired: false,
+  };
   const pages = [{ id: "page-1", url: "https://example.com", timestamp: "1790000000000" }];
   await withReplies(
     [
       status(200, page),
       status(200, { consoleLogs: [{ log: "hi", timestamp: "1790000000001" }], pages }),
-      status(200, { networkCalls: [{ url: "https://example.com", timestamp: 1790000000002 }], pages }),
+      status(200, {
+        networkCalls: [{ url: "https://example.com", timestamp: 1790000000002 }],
+        pages,
+      }),
     ],
     async (client, requests) => {
       await expect(
-        client.sessions.telemetry.list("session-1", { afterSeq: 2, categories: ["console"], order: "asc", limit: 5 })
+        client.sessions.telemetry.list("session-1", {
+          afterSeq: 2,
+          categories: ["console"],
+          order: "asc",
+          limit: 5,
+        })
       ).resolves.toEqual(page);
-      const logs = await client.sessions.consoleLogs.list("session-1", { logLevels: ["error", "warning"] });
-      expect([logs.consoleLogs[0].timestamp, logs.pages[0].timestamp]).toEqual([1790000000001, 1790000000000]);
-      const calls = await client.sessions.networkCalls.list("session-1", { statusCodes: ["5xx"], limit: 10 });
+      const logs = await client.sessions.consoleLogs.list("session-1", {
+        logLevels: ["error", "warning"],
+      });
+      expect([logs.consoleLogs[0].timestamp, logs.pages[0].timestamp]).toEqual([
+        1790000000001, 1790000000000,
+      ]);
+      const calls = await client.sessions.networkCalls.list("session-1", {
+        statusCodes: ["5xx"],
+        limit: 10,
+      });
       expect(calls.networkCalls[0].timestamp).toBe(1790000000002);
       expect(requests).toEqual([
         "GET /api/session/session-1/telemetry/events?afterSeq=2&categories=console&order=asc&limit=5",
@@ -217,17 +269,34 @@ test("reads recent events, console logs and network calls", async () => {
 
 test("manages the team's OTLP destination and sends the session options", async () => {
   const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-  const params = { endpoint: "https://otel.example.com", signals: ["traces" as const], headers: { "x-api-key": "k" } };
-  const refused = { success: false, results: [{ signal: "traces", success: false, statusCode: 401, error: "refused" }] };
+  const params = {
+    endpoint: "https://otel.example.com",
+    signals: ["traces" as const],
+    headers: { "x-api-key": "k" },
+  };
+  const refused = {
+    success: false,
+    results: [{ signal: "traces", success: false, statusCode: 401, error: "refused" }],
+  };
   await withReplies(
-    [status(200, { destination: null }), status(200, { destination: params }), status(200, refused), status(200, { deleted: true }), status(200, { id: "s" })],
+    [
+      status(200, { destination: null }),
+      status(200, { destination: params }),
+      status(200, refused),
+      status(200, { deleted: true }),
+      status(200, { id: "s" }),
+    ],
     async (client, requests) => {
       const { destination } = client.telemetry;
       await expect(destination.get()).resolves.toEqual({ destination: null });
       await destination.set(params);
       await expect(destination.test()).resolves.toEqual(refused);
       await destination.delete();
-      const options = { telemetryStream: true, otlpExport: { enabled: false }, traceContext: { traceparent } };
+      const options = {
+        telemetryStream: true,
+        otlpExport: { enabled: false },
+        traceContext: { traceparent },
+      };
       await client.sessions.create(options);
       expect(requests).toEqual([
         "GET /api/telemetry/destination",
@@ -242,8 +311,10 @@ test("manages the team's OTLP destination and sends the session options", async 
 
 test("checking an event's type narrows its data", () => {
   const read = (telemetry: SessionTelemetryEvent) => {
-    if (telemetry.type === "console_error") expectTypeOf(telemetry.data.text).toEqualTypeOf<string>();
-    if (telemetry.type === "network_response") expectTypeOf(telemetry.data.statusCode).toEqualTypeOf<number>();
+    if (telemetry.type === "console_error")
+      expectTypeOf(telemetry.data.text).toEqualTypeOf<string>();
+    if (telemetry.type === "network_response")
+      expectTypeOf(telemetry.data.statusCode).toEqualTypeOf<number>();
   };
   expectTypeOf(read).toBeFunction();
 });
