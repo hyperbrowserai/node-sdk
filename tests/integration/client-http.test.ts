@@ -1,7 +1,7 @@
 import http, { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, describe, expect, test } from "vitest";
 import { HyperbrowserClient } from "../../src/client";
-import type { MetaComputerUseLlm } from "../../src/types";
+import type { BrowserUseLlm, MetaComputerUseLlm } from "../../src/types";
 
 type RecordedRequest = {
   method?: string;
@@ -65,6 +65,11 @@ const startServer = async (
 
     if (request.method === "POST" && request.url === "/api/task/hyper-agent") {
       sendJson(response, 200, { jobId: "hyper_agent_job_123", liveUrl: null });
+      return;
+    }
+
+    if (request.method === "POST" && request.url === "/api/task/browser-use") {
+      sendJson(response, 200, { jobId: "browser_use_job_123", liveUrl: null });
       return;
     }
 
@@ -770,6 +775,41 @@ describe("client HTTP integration", () => {
     expect(server.requests.map((request) => request.body)).toEqual([
       { task: "Complete the task", llm: "gpt-6.1-terra", version: "1.1.0" },
     ]);
+  });
+
+  test("Browser Use accepts GPT-6 and newer Gemini models", async () => {
+    const server = await startServer();
+    servers.push(server);
+    const client = new HyperbrowserClient({
+      apiKey: "test-api-key",
+      baseUrl: server.baseUrl,
+    });
+    const models: BrowserUseLlm[] = [
+      "gpt-6.2-sol",
+      "gpt-6.1-terra",
+      "gpt-6-luna",
+      "gemini-2.5-pro",
+      "gemini-3-flash-preview",
+      "gemini-3.5-flash-lite",
+    ];
+
+    for (const llm of models) {
+      await client.agents.browserUse.start({
+        task: "Complete the task",
+        llm,
+        plannerLlm: llm,
+        pageExtractionLlm: llm,
+      });
+    }
+
+    expect(server.requests.map((request) => request.body)).toEqual(
+      models.map((llm) => ({
+        task: "Complete the task",
+        llm,
+        plannerLlm: llm,
+        pageExtractionLlm: llm,
+      }))
+    );
   });
 
   test("session create can start from a snapshot", async () => {

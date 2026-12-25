@@ -63,6 +63,7 @@ export interface SessionLaunchState {
   disablePasswordManager?: boolean;
   enableAlwaysOpenPdfExternally?: boolean;
   appendTimestampToDownloads?: boolean;
+  /** @deprecated Accepted for compatibility only; the server ignores this option. */
   disablePostQuantumKeyAgreement?: boolean;
   disableSoftwareWebGL?: boolean;
   /** @deprecated Discontinued: WebGL fingerprinting was removed from the browser, and the server ignores this option. Kept so existing code still type-checks. */
@@ -274,6 +275,7 @@ export interface CreateSessionParams {
   showScrollbars?: boolean;
   liveViewTtlSeconds?: number;
   replaceNativeElements?: boolean;
+  /** @deprecated Accepted for compatibility only; the server ignores this option. */
   disablePostQuantumKeyAgreement?: boolean;
   disableSoftwareWebGL?: boolean;
   browserMemorySize?: BrowserMemorySize;
