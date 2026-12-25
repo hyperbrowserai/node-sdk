@@ -64,8 +64,8 @@ export class CollectionLinksService extends BaseService {
   /**
    * Poll a link until it's no longer pending. Check the result's `status`: it
    * is `"completed"` only when the login was stored, and otherwise
-   * `"expired"` or `"revoked"`. Fails with the code `wait_timeout` after
-   * `timeoutMs`, once a check already in progress has finished.
+   * `"expired"` or `"revoked"`. Fails with the code `wait_timeout` if
+   * one last check at `timeoutMs` still finds it pending.
    */
   async waitForCompletion(
     linkId: string,
