@@ -30,6 +30,7 @@ import {
 import { BaseService } from "./base";
 import { WebMCPService } from "./webmcp";
 import { CredentialsService } from "./credentials";
+import { SessionVideoRecordingsService } from "./session-video-recordings";
 import { HyperbrowserError } from "../client";
 
 const CAPTCHA_EVALUATION_REQUEST_TIMEOUT_MS = 185_000;
@@ -69,12 +70,14 @@ export class SessionsService extends BaseService {
   public readonly eventLogs: SessionEventLogsService;
   public readonly webmcp: WebMCPService;
   public readonly credentials: CredentialsService;
+  public readonly videoRecordings: SessionVideoRecordingsService;
 
   constructor(apiKey: string, baseUrl: string, timeout: number) {
     super(apiKey, baseUrl, timeout);
     this.eventLogs = new SessionEventLogsService(apiKey, baseUrl, timeout);
     this.webmcp = new WebMCPService(apiKey, baseUrl, timeout);
     this.credentials = new CredentialsService(apiKey, baseUrl, timeout);
+    this.videoRecordings = new SessionVideoRecordingsService(apiKey, baseUrl, timeout);
   }
 
   /**
