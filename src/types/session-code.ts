@@ -15,7 +15,8 @@ export interface PlaywrightExecuteParams {
   /**
    * Tab the default executor runs in, by its `targetId`. Needed when several
    * tabs are open and it is not certain which one is in front, which is an
-   * error that lists them.
+   * error that lists them. While your own Playwright is connected and several
+   * tabs are open, that is every call.
    */
   targetId?: string;
   /** Seconds the code may run: 1–120, default 60. */
@@ -75,7 +76,8 @@ export interface ReplExecuteParams {
   reset?: boolean;
   /**
    * Tab to use from now on, by its `targetId`. The REPL starts in the tab in
-   * front and then stays in its tab.
+   * front and then stays in its tab. Once that tab closes, code that uses
+   * `page` fails until you name another here or pass `reset`.
    */
   targetId?: string;
   /** Seconds the code may run: 1–120, default 60. */
