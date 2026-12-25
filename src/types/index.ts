@@ -348,6 +348,18 @@ export {
   VaultReference,
 } from "./vault";
 export {
+  CollectionFieldType,
+  CollectionFieldParams,
+  CreateCollectionLinkParams,
+  CollectionLink,
+  CollectionLinkField,
+  CollectionLinkStatus,
+  CreatedCollectionLink,
+  CollectionLinkListParams,
+  CollectionLinkListResponse,
+  WaitForCollectionLinkOptions,
+} from "./collection-link";
+export {
   CreateProfileParams,
   ForkProfileParams,
   ProfileResponse,

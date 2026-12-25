@@ -234,6 +234,48 @@ await client.vaults.delete("prod-db");
 - A secret a vault uses can't be deleted (`SECRET_IN_USE`), nor a version a
   vault pins (`SECRET_VERSION_IN_USE`).
 
+### Collect a login from your user
+
+To store a login that belongs to someone else, send them a one-time link to a
+hosted page. The values are encrypted in their browser, no method returns them,
+and browser sessions can only fill them on the allowed origins; sandboxes can't
+receive them. Your code can still read a value from the page it is filled into,
+so the hosted page tells your user that you can use their account and see what
+they enter. Managed login is enabled per team and site: apply under Browsers >
+Managed login in the dashboard.
+
+```typescript
+const vault = await client.vaults.create({ name: "customer-42-github" });
+const link = await client.vaults.collectionLinks.create(vault.id, {
+  fields: [
+    { entry: "USERNAME", type: "username" },
+    { entry: "PASSWORD", type: "password" },
+    { entry: "OTP", type: "totp", required: false },
+  ],
+  allowedOrigins: ["https://github.com"],
+});
+// Send link.url to your user. It's returned only here, and anyone who has it
+// can submit the form, so don't log it.
+
+const { status } = await client.vaults.collectionLinks.waitForCompletion(link.id);
+if (status === "completed") {
+  await client.sessions.create({ credentials: [{ vault: vault.name }] });
+}
+```
+
+- `waitForCompletion` returns when the link is `completed`, `expired` or
+  `revoked`; `timeoutMs` makes it give up sooner, with the code `wait_timeout`.
+  `list(vault)`, `get(linkId)` and `revoke(linkId)` manage links.
+- Links last 30 minutes unless `expiresInSeconds` (300-86400) says otherwise. A
+  vault can have 20 open links.
+- A link asks for a `username`, a `password` and a `totp` setup key, each at most
+  once.
+- `allowedOrigins` is required when the vault doesn't have an entry yet. To replace
+  a collected login, create another link for the same entries.
+- A collected login belongs to its vault entry and keeps only the newest value.
+  Removing the entry or deleting the vault deletes it.
+- Collected secrets have `browserOnly: true`.
+
 ### 1Password
 
 Sandbox processes, and an image's startup command, can read fields from a
