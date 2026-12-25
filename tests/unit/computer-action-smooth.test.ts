@@ -85,6 +85,7 @@ test("the request timeout outlasts slow input", async () => {
     send(() => sdk.typeText(session, value, false, options));
 
   expect((await type({ delayMs: 1_000 })).timeout).toBeGreaterThanOrEqual(10_000 + 100_000);
+  expect((await type({ delayMs: 0 })).timeout).toBeGreaterThan(10_000);
   expect((await type({ smooth: true }, ".".repeat(100))).timeout).toBeGreaterThanOrEqual(
     10_000 + 52_500
   );

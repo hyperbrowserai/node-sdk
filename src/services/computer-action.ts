@@ -30,7 +30,7 @@ const inputDurationMs = (params: ComputerActionParams): number => {
   if (params.action === ComputerAction.TYPE_TEXT) {
     if (params.smooth) {
       duration = params.text.length * SMOOTH_CHARACTER_MS;
-    } else if (params.delayMs) {
+    } else if (params.delayMs !== undefined) {
       duration = params.text.length * (params.delayMs + CHARACTER_OVERHEAD_MS);
     }
   } else if ("smooth" in params && params.smooth) {
