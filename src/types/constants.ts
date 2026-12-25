@@ -39,6 +39,9 @@ export const POLLING_ATTEMPTS = 5;
 export type BrowserUseVersion = "0.1.40" | "0.7.10" | "latest";
 
 export type BrowserUseLlm =
+  | "gpt-6.2-sol"
+  | "gpt-6.1-terra"
+  | "gpt-6-luna"
   | "gpt-4o"
   | "gpt-4o-mini"
   | "gpt-4.1"
@@ -61,7 +64,8 @@ export type BrowserUseLlm =
   | "gemini-2.0-flash"
   | "gemini-2.5-flash"
   | "gemini-4-hydrogen"
-  | "gemini-3.8-flash";
+  | "gemini-3.8-flash"
+  | "gemini-3.5-flash-lite";
 
 export type ClaudeComputerUseLlm =
   | "claude-opus-5-6"
