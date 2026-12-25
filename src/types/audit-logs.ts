@@ -9,7 +9,10 @@ export type AuditLogAuthMethod =
 export type AuditLogOutcome = "success" | "denied" | "error";
 
 export interface AuditLogListParams {
-  /** Defaults to 24 hours before `end`. A period can be at most 31 days. */
+  /**
+   * A string must be ISO 8601 with an offset, such as `2026-12-01T00:00:00Z`.
+   * Defaults to 24 hours before `end`. A period can be at most 31 days.
+   */
   start?: Date | string;
   /** Defaults to now. */
   end?: Date | string;

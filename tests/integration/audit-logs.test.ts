@@ -46,7 +46,7 @@ describe("audit logs", () => {
     expect(urls[0].pathname).toBe("/api/audit-logs");
     expect(Object.fromEntries(urls[0].searchParams)).toEqual({
       start: "2026-12-01T00:00:00.000Z",
-      end: "2026-12-02T00:00:00.000Z",
+      end: "2026-12-02T00:00:00Z",
       includeReads: "true",
       action: "api-keys.*",
     });
