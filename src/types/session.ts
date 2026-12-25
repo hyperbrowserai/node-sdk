@@ -221,8 +221,8 @@ export interface SessionTraceContext {
 export interface CreateSessionParams {
   /**
    * Keep the session's events so `sessions.telemetry.stream` and
-   * `sessions.telemetry.list` can read them, while it runs and for an hour
-   * after it closes. Has to be enabled for your team.
+   * `sessions.telemetry.list` can read them, until an hour after the last
+   * one. Has to be enabled for your team.
    */
   telemetryStream?: boolean;
   /**
