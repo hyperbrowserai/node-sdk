@@ -76,7 +76,8 @@ export type SessionTelemetryEventType = keyof SessionTelemetryEventData;
 /**
  * Something that happened in a session. Checking `type` narrows `data`. New
  * types can appear, so give a `switch` a default. An event over 16 KB is cut
- * to fit, which sets `truncated` and can leave fields out of `data`.
+ * to fit, which sets `truncated`: long strings are shortened, and nested
+ * credential details can be left out.
  */
 export type SessionTelemetryEvent = {
   [Type in SessionTelemetryEventType]: {

@@ -128,6 +128,18 @@ describe("sessions.telemetry.stream", () => {
     });
   });
 
+  test("a connection dropped at once is resumed, but not forever", async () => {
+    await withReplies([sse(": ping\n\n", drop), sse(frame(43)), status(204)], async (client, requests) => {
+      await expect(collect(client, { lastEventId: 42 })).resolves.toEqual([43]);
+      expect(requests).toEqual([42, 42, 43].map((id) => `${PATH}?lastEventId=${id}`));
+    });
+    // The API repeats the cursor each time it accepts a connection.
+    await withReplies(Array(12).fill(sse("id: 42\n\n", drop)), async (client, requests) => {
+      await expect(collect(client, { lastEventId: 42 })).rejects.toBeInstanceOf(HyperbrowserError);
+      expect(requests).toHaveLength(11);
+    });
+  });
+
   test("reconnect: false reports a drop and returns at a clean end", async () => {
     await withReplies([sse(frame(1), drop), sse(frame(2))], async (client, requests) => {
       await expect(collect(client, { reconnect: false })).rejects.toBeInstanceOf(HyperbrowserError);

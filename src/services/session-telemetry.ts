@@ -94,6 +94,8 @@ export class SessionTelemetryService extends BaseService {
       signal?.addEventListener("abort", abort, { once: true });
       let idle: NodeJS.Timeout | undefined;
       let silent = false;
+      const startedAt = Date.now();
+      const startedFrom = cursor;
       const restartIdleTimer = () => {
         clearTimeout(idle);
         idle = setTimeout(() => {
@@ -116,14 +118,13 @@ export class SessionTelemetryService extends BaseService {
             replay: cursor === undefined ? params.replay : undefined,
           }
         );
+        connected = true;
         // Nothing further will come.
         if (response.status === 204) return;
 
         const body = response.body as unknown as AsyncIterable<Buffer>;
         for await (const frame of readFrames(body, restartIdleTimer)) {
           cursor = frame.seq;
-          connected = true;
-          failures = 0;
           if (frame.envelope) {
             // While the caller works, nothing is read.
             clearTimeout(idle);
@@ -159,6 +160,12 @@ export class SessionTelemetryService extends BaseService {
       }
 
       if (!reconnect) return;
+      // A connection that brought nothing new and was dropped at once is a
+      // failure too, even though the API repeats the cursor when it opens. One
+      // that outlasted the idle timeout was kept alive by the API.
+      const lasted =
+        response !== undefined && Date.now() - startedAt >= 2 * TELEMETRY_STREAM_TIMING.idleMs;
+      if (cursor !== startedFrom || lasted) failures = 0;
       failures += 1;
       if (failures > MAX_FAILURES_IN_A_ROW) {
         throw (
