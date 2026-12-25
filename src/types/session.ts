@@ -215,13 +215,12 @@ export interface SessionOtlpExportParams {
 /** A W3C trace context. */
 export interface SessionTraceContext {
   traceparent: string;
-  tracestate?: string;
 }
 
 export interface CreateSessionParams {
   /**
    * Keep the session's events so `sessions.telemetry.stream` and
-   * `sessions.telemetry.list` can read them, until an hour after the last
+   * `sessions.telemetry.list` can read them, until 15 minutes after the last
    * one. Has to be enabled for your team.
    */
   telemetryStream?: boolean;

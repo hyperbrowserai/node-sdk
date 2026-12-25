@@ -21,7 +21,6 @@ const event = (seq: number, text = "héllo") => ({
     timestamp: 1790000000000 + seq,
     sessionId: "session-1",
     pageId: null,
-    targetId: null,
     truncated: false,
     data: { level: "log", text },
   },
@@ -240,7 +239,7 @@ describe("sessions.telemetry.stream", () => {
   });
 });
 
-test("reads recent events, console logs and network calls", async () => {
+test("reads recent events", async () => {
   const page = {
     events: [event(3)],
     nextSeq: 3,
@@ -248,43 +247,19 @@ test("reads recent events, console logs and network calls", async () => {
     oldestSeq: 1,
     bufferExpired: false,
   };
-  const pages = [{ id: "page-1", url: "https://example.com", timestamp: "1790000000000" }];
-  await withReplies(
-    [
-      status(200, page),
-      status(200, { consoleLogs: [{ log: "hi", timestamp: "1790000000001" }], pages }),
-      status(200, {
-        networkCalls: [{ url: "https://example.com", timestamp: 1790000000002 }],
-        pages,
-      }),
-    ],
-    async (client, requests) => {
-      await expect(
-        client.sessions.telemetry.list("session-1", {
-          afterSeq: 2,
-          categories: ["console"],
-          order: "asc",
-          limit: 5,
-        })
-      ).resolves.toEqual(page);
-      const logs = await client.sessions.consoleLogs.list("session-1", {
-        logLevels: ["error", "warning"],
-      });
-      expect([logs.consoleLogs[0].timestamp, logs.pages[0].timestamp]).toEqual([
-        1790000000001, 1790000000000,
-      ]);
-      const calls = await client.sessions.networkCalls.list("session-1", {
-        statusCodes: ["5xx"],
-        limit: 10,
-      });
-      expect(calls.networkCalls[0].timestamp).toBe(1790000000002);
-      expect(requests).toEqual([
-        "GET /api/session/session-1/telemetry/events?afterSeq=2&categories=console&order=asc&limit=5",
-        "GET /api/session/session-1/console?logLevels=error&logLevels=warning",
-        "GET /api/session/session-1/network?statusCodes=5xx&limit=10",
-      ]);
-    }
-  );
+  await withReplies([status(200, page)], async (client, requests) => {
+    await expect(
+      client.sessions.telemetry.list("session-1", {
+        afterSeq: 2,
+        categories: ["console"],
+        order: "asc",
+        limit: 5,
+      })
+    ).resolves.toEqual(page);
+    expect(requests).toEqual([
+      "GET /api/session/session-1/telemetry/events?afterSeq=2&categories=console&order=asc&limit=5",
+    ]);
+  });
 });
 
 test("manages the team's OTLP destination and sends the session options", async () => {

@@ -3,10 +3,6 @@ import { Response } from "node-fetch";
 import { HyperbrowserError } from "../error";
 import { retryDelay } from "../retry";
 import {
-  SessionConsoleLogListParams,
-  SessionConsoleLogListResponse,
-  SessionNetworkCallListParams,
-  SessionNetworkCallListResponse,
   SessionTelemetryEnvelope,
   SessionTelemetryListParams,
   SessionTelemetryListResponse,
@@ -72,7 +68,8 @@ const canceled = (cause?: unknown) =>
 export class SessionTelemetryService extends BaseService {
   /**
    * A session's events as they happen, until the session ends. Leaving the
-   * loop closes the connection.
+   * loop closes the connection. A dropped connection is resumed after the last
+   * event received; a gap in `seq` means that events in between are gone.
    *
    * Starts at new events; see `replay` and `lastEventId`. A session that has
    * already closed is replayed from its oldest event still kept.
@@ -191,47 +188,5 @@ export class SessionTelemetryService extends BaseService {
     return this.request(`/session/${encodeURIComponent(sessionId)}/telemetry/events`, undefined, {
       ...params,
     });
-  }
-}
-
-// The API may send 64-bit integers as strings.
-const withNumericTimestamps = <T extends { timestamp: number }>(records: T[]): T[] =>
-  records.map((record) => ({ ...record, timestamp: Number(record.timestamp) }));
-
-/** Console output of sessions created with `enableLogCapture`. */
-export class SessionConsoleLogsService extends BaseService {
-  async list(
-    sessionId: string,
-    params: SessionConsoleLogListParams = {}
-  ): Promise<SessionConsoleLogListResponse> {
-    const response = await this.request<SessionConsoleLogListResponse>(
-      `/session/${encodeURIComponent(sessionId)}/console`,
-      undefined,
-      { ...params }
-    );
-    return {
-      ...response,
-      consoleLogs: withNumericTimestamps(response.consoleLogs),
-      pages: withNumericTimestamps(response.pages),
-    };
-  }
-}
-
-/** Network calls of sessions created with `enableLogCapture`. */
-export class SessionNetworkCallsService extends BaseService {
-  async list(
-    sessionId: string,
-    params: SessionNetworkCallListParams = {}
-  ): Promise<SessionNetworkCallListResponse> {
-    const response = await this.request<SessionNetworkCallListResponse>(
-      `/session/${encodeURIComponent(sessionId)}/network`,
-      undefined,
-      { ...params }
-    );
-    return {
-      ...response,
-      networkCalls: withNumericTimestamps(response.networkCalls),
-      pages: withNumericTimestamps(response.pages),
-    };
   }
 }
