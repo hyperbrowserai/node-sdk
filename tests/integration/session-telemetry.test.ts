@@ -174,7 +174,7 @@ describe("sessions.telemetry.stream", () => {
     });
   });
 
-  test("the wait doubles until an event arrives", async () => {
+  test("the wait doubles when connections are dropped at once", async () => {
     Object.assign(TELEMETRY_STREAM_TIMING, { retryMinMs: 20, retryMaxMs: 1000 });
     const timed = async (reply: Reply) => {
       const started = Date.now();
@@ -185,8 +185,10 @@ describe("sessions.telemetry.stream", () => {
     };
     try {
       // 20 + 40 + 80 + 160 + 320 ms
-      expect(await timed(sse("id: 42\n\n", drop))).toBeGreaterThanOrEqual(610);
-      expect(await timed(sse(frame(43), drop))).toBeLessThan(400);
+      expect(await timed(sse(frame(43), drop))).toBeGreaterThanOrEqual(610);
+      // 5 * (50 + 20) ms
+      const lasting = sse("id: 42\n\n", (res) => setTimeout(() => drop(res), 50));
+      expect(await timed(lasting)).toBeLessThan(600);
     } finally {
       Object.assign(TELEMETRY_STREAM_TIMING, { retryMinMs: 1, retryMaxMs: 5 });
     }

@@ -105,6 +105,7 @@ export class SessionTelemetryService extends BaseService {
 
       let failure: HyperbrowserError | undefined;
       let response: Response | undefined;
+      const startedAt = Date.now();
       try {
         restartIdleTimer();
         response = await this.send(
@@ -129,7 +130,6 @@ export class SessionTelemetryService extends BaseService {
           cursor = frame.seq;
           connected = true;
           if (frame.envelope) {
-            retryMs = TELEMETRY_STREAM_TIMING.retryMinMs;
             // While the caller works, nothing is read.
             clearTimeout(idle);
             yield frame.envelope;
@@ -174,9 +174,11 @@ export class SessionTelemetryService extends BaseService {
       }
       failures += 1;
       if (failure && failures > MAX_FAILURES_IN_A_ROW) throw failure;
+      // A connection that is dropped at once doesn't shorten the wait again.
+      if (response && Date.now() - startedAt > retryMs) {
+        retryMs = TELEMETRY_STREAM_TIMING.retryMinMs;
+      }
       await retryDelay(retryMs, signal);
-      // Only an event shortens the wait again: a connection may be accepted
-      // and dropped at once.
       retryMs = Math.min(retryMs * 2, TELEMETRY_STREAM_TIMING.retryMaxMs);
     }
   }
