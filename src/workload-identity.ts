@@ -7,8 +7,8 @@ import { RETRYABLE_STATUS_CODES } from "./retry";
 const AUDIENCE = "https://api.hyperbrowser.ai";
 const REFRESH_MARGIN_MS = 60_000;
 
-/** An API key, or a function that returns a current access token. */
-export type Credential = string | (() => Promise<string>);
+/** An API key, or a source of current access tokens. */
+export type Credential = string | { get(): Promise<string>; discard(): void };
 
 export type GetIdentityToken = () => string | Promise<string>;
 
@@ -75,12 +75,17 @@ export const workloadIdentityCredential = (
     return current.accessToken;
   };
 
-  return async () => {
-    if (current && Date.now() < current.refreshAt) return current.accessToken;
-    // Requests made at the same time share one exchange.
-    pending ??= exchange().finally(() => {
-      pending = undefined;
-    });
-    return pending;
+  return {
+    get: async () => {
+      if (current && Date.now() < current.refreshAt) return current.accessToken;
+      // Requests made at the same time share one exchange.
+      pending ??= exchange().finally(() => {
+        pending = undefined;
+      });
+      return pending;
+    },
+    discard: () => {
+      current = undefined;
+    },
   };
 };

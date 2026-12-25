@@ -121,13 +121,16 @@ export class BaseService {
         ...init,
         timeout: requestTimeout,
         headers: {
-          "x-api-key": typeof this.apiKey === "string" ? this.apiKey : await this.apiKey(),
+          "x-api-key": typeof this.apiKey === "string" ? this.apiKey : await this.apiKey.get(),
           ...(contentTypeKey && init?.headers
             ? { "content-type": init.headers[contentTypeKey] as string }
             : { "content-type": "application/json" }),
           ...init?.headers,
         },
       });
+
+      // The next request signs in again.
+      if (response.status === 401 && typeof this.apiKey !== "string") this.apiKey.discard();
 
       if (!response.ok) {
         let errorMessage: string;

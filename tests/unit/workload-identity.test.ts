@@ -12,10 +12,12 @@ let server: Server;
 let baseUrl: string;
 let calls: Call[];
 let reply: { status: number; body: unknown } | undefined;
+let apiStatus: number;
 
 beforeEach(async () => {
   calls = [];
   reply = undefined;
+  apiStatus = 200;
   server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
@@ -32,7 +34,7 @@ beforeEach(async () => {
         ? { status: 200, body: { value: "github-token" } }
         : req.url === "/api/workload-identity/token"
           ? { status: 200, body: { accessToken: `hbwl_${exchanges}`, expiresIn: 300 } }
-          : { status: 200, body: {} });
+          : { status: apiStatus, body: {} });
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   });
@@ -140,6 +142,19 @@ describe("workload identity", () => {
     reply = undefined;
     await client.team.getCreditInfo();
     expect(calls.at(-1)?.key).toMatch(/^hbwl_/);
+  });
+
+  test("signs in again after the API rejects the access token", async () => {
+    const client = new Hyperbrowser({
+      baseUrl,
+      workloadIdentityRuleId: "r",
+      getIdentityToken: () => "t",
+    });
+    apiStatus = 401;
+    await expect(client.team.getCreditInfo()).rejects.toMatchObject({ statusCode: 401 });
+    apiStatus = 200;
+    await client.team.getCreditInfo();
+    expect(calls.at(-1)?.key).toBe("hbwl_2");
   });
 
   test("says how to provide an identity token when there is none", async () => {
