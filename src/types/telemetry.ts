@@ -88,7 +88,7 @@ export type SessionTelemetryEvent = {
     /** Unix milliseconds. */
     timestamp: number;
     sessionId: string;
-    /** The tab's CDP target ID, for events that happen in a tab. */
+    /** The tab's CDP target ID, on tab, CAPTCHA and credential events. */
     pageId: string | null;
     truncated: boolean;
     data: SessionTelemetryEventData[Type];
