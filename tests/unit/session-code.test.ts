@@ -146,6 +146,8 @@ test("the tool returns results and errors as text for the model", async () => {
   expect(sent().body).toEqual({ code: "return 1" });
   await run({ code: "1", target_id: "t", timeout_seconds: 5 });
   expect(sent().body).toEqual({ code: "1", targetId: "t", timeoutSeconds: 5 });
+  await run({ code: "1", targetId: "t" });
+  expect(sent().body).toEqual({ code: "1", targetId: "t" });
   answer({ message: "lost", code: "outcome_unknown", retryable: false }, 502);
   expect((await run({ code: "1" })).error).toMatchObject({
     code: "outcome_unknown",
