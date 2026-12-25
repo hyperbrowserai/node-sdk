@@ -5,6 +5,7 @@ import {
   ReplExecuteParams,
   ReplExecuteResponse,
 } from "../types/session-code";
+import { HyperbrowserError } from "../error";
 import { BaseService } from "./base";
 
 const DEFAULT_TIMEOUT_SECONDS = 60;
@@ -23,13 +24,47 @@ const requireExecutor = (executor: unknown): void => {
   }
 };
 
+/** Failures to connect: the code never left this machine. */
+const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+
+const outcomeUnknown = (reason: string, error?: HyperbrowserError): HyperbrowserError =>
+  new HyperbrowserError(
+    `The code was sent but its outcome is unknown, so it may have run (${reason}). ` +
+      "Check the page before running it again.",
+    {
+      code: "outcome_unknown",
+      retryable: false,
+      service: "control",
+      statusCode: error?.statusCode,
+      requestId: error?.requestId,
+      details: error?.details,
+      method: error?.method,
+      path: error?.path,
+      cause: error,
+    }
+  );
+
+/**
+ * Whether a failed request may still have run its code. The API's own errors
+ * carry a code and say for themselves. Without one, a lost connection or a
+ * gateway's 5xx says nothing about it.
+ */
+const mayHaveRun = ({ code, statusCode, cause }: HyperbrowserError): boolean =>
+  code === undefined &&
+  !NOT_SENT_CODES.has((cause as { code?: string } | undefined)?.code ?? "") &&
+  (statusCode === undefined || statusCode < 400 || statusCode >= 500);
+
 class SessionCodeService extends BaseService {
   /**
    * Sends code once: a POST is never retried, since the code may already have
    * run. The HTTP timeout outlasts the code's own, so the API decides when an
    * outcome is unknown.
    */
-  protected async run<T>(sessionId: string, path: string, body: object): Promise<T> {
+  protected async run<T extends { success: boolean }>(
+    sessionId: string,
+    path: string,
+    body: object
+  ): Promise<T> {
     const { timeoutSeconds = DEFAULT_TIMEOUT_SECONDS } = body as { timeoutSeconds?: number };
     if (
       !Number.isInteger(timeoutSeconds) ||
@@ -40,11 +75,23 @@ class SessionCodeService extends BaseService {
         `timeoutSeconds must be an integer between 1 and ${MAX_TIMEOUT_SECONDS}`
       );
     }
-    return this.request<T>(`/session/${encodeURIComponent(sessionId)}${path}`, {
-      method: "POST",
-      body: JSON.stringify(body),
-      timeout: Math.max(this.timeout, (timeoutSeconds + 35) * 1000),
-    });
+    let response: T;
+    try {
+      response = await this.request<T>(`/session/${encodeURIComponent(sessionId)}${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        timeout: Math.max(this.timeout, (timeoutSeconds + 35) * 1000),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError && mayHaveRun(error)) {
+        throw outcomeUnknown(error.message.replace(/^\[Hyperbrowser\]: /, ""), error);
+      }
+      throw error;
+    }
+    if (typeof response?.success !== "boolean") {
+      throw outcomeUnknown("unreadable response");
+    }
+    return response;
   }
 }
 

@@ -72,11 +72,55 @@ test("code is never sent twice", async () => {
     code: "outcome_unknown",
     retryable: false,
   });
-  answer({ message: "busy" }, 503);
-  await expect(repl.execute("s", { code: "1" })).rejects.toThrow("busy");
-  fetchMock.mockRejectedValue(Object.assign(new Error("reset"), { code: "ECONNRESET" }));
-  await expect(repl.reset("s")).rejects.toThrow();
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+const networkError = (code: string) => async () => {
+  throw Object.assign(new Error("network"), { code });
+};
+
+test("an outcome that was lost is unknown", async () => {
+  const { playwright, repl } = client().sessions;
+  const lost = [
+    async () => new Response(JSON.stringify({ message: "busy" }), { status: 503 }),
+    async () => new Response("<html>", { status: 504 }),
+    networkError("ECONNRESET"),
+    async () => {
+      throw Object.assign(new Error("slow"), { type: "request-timeout" });
+    },
+    // The code ran, but the answer cannot be read.
+    async () => new Response("", { status: 200 }),
+    async () => new Response("<html>", { status: 200 }),
+    async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+  ];
+  for (const outcome of lost) {
+    fetchMock.mockImplementation(outcome);
+    for (const run of [
+      () => playwright.execute("s", { code: "1" }),
+      () => repl.execute("s", { code: "1" }),
+      () => repl.reset("s"),
+    ]) {
+      await expect(run()).rejects.toMatchObject({ code: "outcome_unknown", retryable: false });
+    }
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(lost.length * 3);
+});
+
+test("a request that did not run keeps its own error", async () => {
+  const { playwright } = client().sessions;
+  const code = async () => {
+    const error = await playwright.execute("s", { code: "1" }).catch((caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    return error.code;
+  };
+  fetchMock.mockImplementation(networkError("ECONNREFUSED"));
+  expect(await code()).toBeUndefined();
+  answer({ message: "Session not found" }, 404);
+  expect(await code()).toBeUndefined();
+  answer({ message: "Busy", code: "too_many_calls" }, 429);
+  expect(await code()).toBe("too_many_calls");
+  answer({ message: "x", code: "code_runtime_failed" }, 503);
+  expect(await code()).toBe("code_runtime_failed");
 });
 
 test("lists and deletes executors", async () => {
