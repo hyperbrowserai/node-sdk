@@ -118,13 +118,16 @@ export class SessionTelemetryService extends BaseService {
             replay: cursor === undefined ? params.replay : undefined,
           }
         );
-        connected = true;
+        // Without a position to resume from, reconnecting would skip what
+        // happened in between.
+        connected ||= cursor !== undefined || params.replay !== undefined;
         // Nothing further will come.
         if (response.status === 204) return;
 
         const body = response.body as unknown as AsyncIterable<Buffer>;
         for await (const frame of readFrames(body, restartIdleTimer)) {
           cursor = frame.seq;
+          connected = true;
           if (frame.envelope) {
             // While the caller works, nothing is read.
             clearTimeout(idle);
@@ -160,6 +163,12 @@ export class SessionTelemetryService extends BaseService {
       }
 
       if (!reconnect) return;
+      if (!connected) {
+        throw new HyperbrowserError("The API closed the telemetry stream before it started", {
+          service: "control",
+          retryable: true,
+        });
+      }
       // A connection that brought nothing new and was dropped at once is a
       // failure too, even though the API repeats the cursor when it opens. One
       // that outlasted the idle timeout was kept alive by the API.

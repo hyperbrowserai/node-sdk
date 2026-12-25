@@ -133,6 +133,11 @@ describe("sessions.telemetry.stream", () => {
       await expect(collect(client, { lastEventId: 42 })).resolves.toEqual([43]);
       expect(requests).toEqual([42, 42, 43].map((id) => `${PATH}?lastEventId=${id}`));
     });
+    // There is no position to resume from yet.
+    await withReplies([sse(": ping\n\n")], async (client, requests) => {
+      await expect(collect(client)).rejects.toThrow("before it started");
+      expect(requests).toHaveLength(1);
+    });
     // The API repeats the cursor each time it accepts a connection.
     await withReplies(Array(12).fill(sse("id: 42\n\n", drop)), async (client, requests) => {
       await expect(collect(client, { lastEventId: 42 })).rejects.toBeInstanceOf(HyperbrowserError);
