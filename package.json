@@ -1,6 +1,6 @@
 {
   "name": "@hyperbrowser/sdk",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Node SDK for Hyperbrowser API",
   "author": "",
   "repository": {
