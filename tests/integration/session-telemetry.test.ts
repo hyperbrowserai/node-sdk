@@ -174,6 +174,24 @@ describe("sessions.telemetry.stream", () => {
     });
   });
 
+  test("the wait doubles until an event arrives", async () => {
+    Object.assign(TELEMETRY_STREAM_TIMING, { retryMinMs: 20, retryMaxMs: 1000 });
+    const timed = async (reply: Reply) => {
+      const started = Date.now();
+      await withReplies([...Array(5).fill(reply), status(204)], async (client) => {
+        await collect(client, { lastEventId: 42 });
+      });
+      return Date.now() - started;
+    };
+    try {
+      // 20 + 40 + 80 + 160 + 320 ms
+      expect(await timed(sse("id: 42\n\n", drop))).toBeGreaterThanOrEqual(610);
+      expect(await timed(sse(frame(43), drop))).toBeLessThan(400);
+    } finally {
+      Object.assign(TELEMETRY_STREAM_TIMING, { retryMinMs: 1, retryMaxMs: 5 });
+    }
+  });
+
   test("reconnect: false reports a drop and returns at a clean end", async () => {
     await withReplies([sse(frame(1), drop), sse(frame(2))], async (client, requests) => {
       await expect(collect(client, { reconnect: false })).rejects.toBeInstanceOf(HyperbrowserError);

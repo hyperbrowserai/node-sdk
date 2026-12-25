@@ -86,6 +86,7 @@ export class SessionTelemetryService extends BaseService {
     let cursor = params.lastEventId;
     let connected = false;
     let failures = 0;
+    let retryMs = TELEMETRY_STREAM_TIMING.retryMinMs;
 
     for (;;) {
       if (signal?.aborted) throw canceled();
@@ -128,6 +129,7 @@ export class SessionTelemetryService extends BaseService {
           cursor = frame.seq;
           connected = true;
           if (frame.envelope) {
+            retryMs = TELEMETRY_STREAM_TIMING.retryMinMs;
             // While the caller works, nothing is read.
             clearTimeout(idle);
             yield frame.envelope;
@@ -172,13 +174,10 @@ export class SessionTelemetryService extends BaseService {
       }
       failures += 1;
       if (failure && failures > MAX_FAILURES_IN_A_ROW) throw failure;
-      await retryDelay(
-        Math.min(
-          TELEMETRY_STREAM_TIMING.retryMinMs * 2 ** (failures - 1),
-          TELEMETRY_STREAM_TIMING.retryMaxMs
-        ),
-        signal
-      );
+      await retryDelay(retryMs, signal);
+      // Only an event shortens the wait again: a connection may be accepted
+      // and dropped at once.
+      retryMs = Math.min(retryMs * 2, TELEMETRY_STREAM_TIMING.retryMaxMs);
     }
   }
 
