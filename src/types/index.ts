@@ -175,6 +175,14 @@ export {
   UpdateSessionScreenParams,
   UpdateSessionSolveCaptchasParams,
   UpdateSessionSolveCaptchasResponse,
+  VideoRecording,
+  VideoRecordingMarker,
+  VideoRecordingStatus,
+  VideoRecordingStopReason,
+  StartVideoRecordingParams,
+  AddVideoRecordingMarkerParams,
+  ListVideoRecordingsResponse,
+  WaitForVideoRecordingOptions,
 } from "./session";
 export {
   SandboxStatus,

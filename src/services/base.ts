@@ -52,6 +52,24 @@ const errorMessageContext = (errorData: {
   return context;
 };
 
+const readJson = async <T>(response: Response, method: string, path: string): Promise<T> => {
+  const text = await response.text();
+  if (!text) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch (cause) {
+    throw new HyperbrowserError("Failed to parse JSON response", {
+      statusCode: response.status,
+      requestId: getRequestId(response),
+      retryable: false,
+      service: "control",
+      cause,
+      method,
+      path: errorRequestPath(path),
+    });
+  }
+};
+
 export class BaseService {
   constructor(
     protected readonly apiKey: string,
@@ -66,11 +84,28 @@ export class BaseService {
     params?: Record<string, string | number | string[] | undefined>,
     fullUrl: boolean = false
   ): Promise<T> {
+    return this.requestWithRetries(path, init, params, fullUrl, readJson<T>);
+  }
+
+  /** The body as raw bytes, with the errors and retries of `request`. */
+  protected async requestBytes(path: string, init?: RequestInit): Promise<ArrayBuffer> {
+    return this.requestWithRetries(path, init, undefined, false, (response) =>
+      response.arrayBuffer()
+    );
+  }
+
+  private async requestWithRetries<T>(
+    path: string,
+    init: RequestInit | undefined,
+    params: Record<string, string | number | string[] | undefined> | undefined,
+    fullUrl: boolean,
+    read: (response: Response, method: string, path: string) => Promise<T>
+  ): Promise<T> {
     const method = (init?.method ?? "GET").toUpperCase();
     let failedAttempt = 1;
     for (;;) {
       try {
-        return await this.requestOnce<T>(path, init, params, fullUrl);
+        return await this.requestOnce(path, init, params, fullUrl, read);
       } catch (error) {
         if (
           init?.signal?.aborted ||
@@ -87,9 +122,10 @@ export class BaseService {
 
   private async requestOnce<T>(
     path: string,
-    init?: RequestInit,
-    params?: Record<string, string | number | string[] | undefined>,
-    fullUrl: boolean = false
+    init: RequestInit | undefined,
+    params: Record<string, string | number | string[] | undefined> | undefined,
+    fullUrl: boolean,
+    read: (response: Response, method: string, path: string) => Promise<T>
   ): Promise<T> {
     let response: Response | undefined;
     try {
@@ -181,21 +217,7 @@ export class BaseService {
         });
       }
 
-      const text = await response.text();
-      if (!text) return {} as T;
-      try {
-        return JSON.parse(text) as T;
-      } catch (cause) {
-        throw new HyperbrowserError("Failed to parse JSON response", {
-          statusCode: response.status,
-          requestId: getRequestId(response),
-          retryable: false,
-          service: "control",
-          cause,
-          method: init?.method ?? "GET",
-          path: errorRequestPath(path),
-        });
-      }
+      return await read(response, init?.method ?? "GET", path);
     } catch (error) {
       if (error instanceof HyperbrowserError) {
         throw error;

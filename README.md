@@ -50,6 +50,31 @@ status and truncation metadata before using output. Public types, including
 See the [WebMCP guide](https://hyperbrowser.ai/docs/sessions/webmcp) for complete
 examples, cancellation behavior, human submission, and limits.
 
+## Record part of a session
+
+Start and stop recordings while a session runs, and mark the moments that matter:
+
+```typescript
+const recording = await client.sessions.videoRecordings.start(session.id, { name: "checkout" });
+// Drive the browser, then name this moment.
+await client.sessions.videoRecordings.addMarker(session.id, recording.id, {
+  name: "Payment submitted",
+});
+await client.sessions.videoRecordings.stop(session.id, recording.id);
+
+const saved = await client.sessions.videoRecordings.waitUntilComplete(session.id, recording.id);
+if (saved.status === "completed") {
+  const mp4 = await client.sessions.videoRecordings.download(session.id, saved.id);
+  await fs.promises.writeFile("checkout.mp4", Buffer.from(mp4));
+}
+```
+
+A recording also stops and saves by itself after `maxDurationSeconds` and when the
+session ends. Two can run at once. To mark the video of the whole session, pass
+`session.videoRecordingId` instead.
+
+See the [recordings guide](https://hyperbrowser.ai/docs/sessions/recordings).
+
 ## Web Bot Auth
 
 A session can sign its requests with Web Bot Auth so websites can verify that they

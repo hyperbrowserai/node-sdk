@@ -102,6 +102,11 @@ export interface SessionDetail extends Session {
   credentials?: SessionCredential[];
   /** The vaults attached at creation, by reference, when credentials were requested. */
   vaults?: SessionVault[];
+  /**
+   * Names the whole-session video in `sessions.videoRecordings`, so markers
+   * can be added to it. Null when the session records none.
+   */
+  videoRecordingId?: string | null;
 }
 
 export interface SessionGetParams {
@@ -401,4 +406,71 @@ export interface UpdateSessionSolveCaptchasResponse extends BasicResponse {
   solveCaptchas?: boolean;
   sessionId?: string;
   telemetryReady?: boolean;
+}
+
+export type VideoRecordingStatus = "recording" | "processing" | "completed" | "failed";
+
+export type VideoRecordingStopReason =
+  | "requested"
+  | "max_duration"
+  | "session_ended"
+  | "session_paused"
+  | "error";
+
+export interface StartVideoRecordingParams {
+  /** Up to 100 characters. */
+  name?: string;
+  /** Frames per second, from 1 to 20. Default 10. */
+  frameRate?: number;
+  /** Stop and save by itself after this long, up to 43200. Default: when the session ends. */
+  maxDurationSeconds?: number;
+  /** Add a marker for each step a computer-use agent takes in the session. Default true. */
+  markAgentSteps?: boolean;
+}
+
+export interface AddVideoRecordingMarkerParams {
+  /** Up to 200 characters. */
+  name: string;
+}
+
+export interface VideoRecordingMarker {
+  id: string;
+  name: string;
+  /** Position in the video, in milliseconds. */
+  offsetMs: number;
+  createdAt: string;
+}
+
+export interface VideoRecording {
+  id: string;
+  sessionId: string;
+  name: string | null;
+  /** `session` is the video of the whole session; `on_demand` was started during it. */
+  scope: "on_demand" | "session";
+  status: VideoRecordingStatus;
+  frameRate: number;
+  maxDurationSeconds: number | null;
+  startedAt: string | null;
+  stoppedAt: string | null;
+  stopReason: VideoRecordingStopReason | null;
+  durationMs: number | null;
+  sizeBytes: number | null;
+  /** A temporary link to the MP4, once completed. */
+  recordingUrl: string | null;
+  error: string | null;
+  errorCode: string | null;
+  /** In the order they appear in the video. */
+  markers: VideoRecordingMarker[];
+}
+
+export interface ListVideoRecordingsResponse {
+  /** Newest first. */
+  recordings: VideoRecording[];
+}
+
+export interface WaitForVideoRecordingOptions {
+  /** Default 120000. */
+  timeoutMs?: number;
+  /** Default 1000. */
+  pollIntervalMs?: number;
 }
