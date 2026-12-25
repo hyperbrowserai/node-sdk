@@ -18,7 +18,7 @@ afterEach(() => fetchMock.mockReset());
 const settings = {
   chromePolicy: { DefaultPopupsSetting: 1, URLAllowlist: ["example.com"] },
   timezone: "Europe/Berlin",
-  locale: "de-DE",
+  locale: "en-US",
 } satisfies CreateSessionParams;
 
 test("session creation sends the launch settings as given and returns them", async () => {

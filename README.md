@@ -72,7 +72,6 @@ personal data in tags. These options only apply to `sessions.create`.
 
 ```typescript
 const session = await client.sessions.create({
-  locale: "de-DE",
   timezone: "Europe/Berlin",
   chromePolicy: {
     DefaultPopupsSetting: 1,
