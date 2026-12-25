@@ -5,9 +5,40 @@ import {
   ComputerActionResponse,
   Coordinate,
   ComputerActionMouseButton,
+  MouseDownOptions,
+  SmoothPointerOptions,
+  TypeTextOptions,
 } from "../types/computer-action";
 import { BaseService } from "./base";
 import { HyperbrowserError } from "../client";
+
+/** The longest an action may run; the session refuses anything longer. */
+const MAX_ACTION_DURATION_MS = 15 * 60 * 1000;
+/** The longest a smooth move takes when the caller doesn't set a duration. */
+const MAX_AUTOMATIC_MOVE_MS = 2_000;
+/** More than the average pause after any character of smooth typing. */
+const SMOOTH_CHARACTER_MS = 600;
+/** What sending one character costs on top of the caller's own delay. */
+const CHARACTER_OVERHEAD_MS = 50;
+
+/**
+ * The most time that human-like or delayed input adds to an action. The request
+ * must outlive it, or the client would give up while the input still runs.
+ */
+const inputDurationMs = (params: ComputerActionParams): number => {
+  let duration = 0;
+  if (params.action === ComputerAction.TYPE_TEXT) {
+    if (params.smooth) {
+      duration = params.text.length * SMOOTH_CHARACTER_MS;
+    } else if (params.delayMs) {
+      duration = params.text.length * (params.delayMs + CHARACTER_OVERHEAD_MS);
+    }
+  } else if ("smooth" in params && params.smooth) {
+    const moves = params.action === ComputerAction.DRAG ? params.path.length : 1;
+    duration = (params.durationMs ?? 0) + moves * MAX_AUTOMATIC_MOVE_MS;
+  }
+  return Math.min(duration, MAX_ACTION_DURATION_MS);
+};
 
 export class ComputerActionService extends BaseService {
   private async executeRequest(
@@ -35,6 +66,7 @@ export class ComputerActionService extends BaseService {
         {
           method: "POST",
           body: JSON.stringify(params),
+          timeout: this.timeout + inputDurationMs(params),
         },
         undefined,
         true
@@ -54,7 +86,8 @@ export class ComputerActionService extends BaseService {
     button: ComputerActionMouseButton = "left",
     numClicks: number = 1,
     returnScreenshot: boolean = false,
-    keys?: string[]
+    keys?: string[],
+    options: SmoothPointerOptions = {}
   ): Promise<ComputerActionResponse> {
     return this.executeRequest(session, {
       action: ComputerAction.CLICK,
@@ -64,6 +97,8 @@ export class ComputerActionService extends BaseService {
       numClicks,
       keys,
       returnScreenshot,
+      smooth: options.smooth,
+      durationMs: options.durationMs,
     });
   }
 
@@ -86,12 +121,16 @@ export class ComputerActionService extends BaseService {
   async typeText(
     session: SessionDetail | string,
     text: string,
-    returnScreenshot: boolean = false
+    returnScreenshot: boolean = false,
+    options: TypeTextOptions = {}
   ): Promise<ComputerActionResponse> {
     return this.executeRequest(session, {
       action: ComputerAction.TYPE_TEXT,
       text,
       returnScreenshot,
+      smooth: options.smooth,
+      delayMs: options.delayMs,
+      typoChance: options.typoChance,
     });
   }
 
@@ -127,13 +166,16 @@ export class ComputerActionService extends BaseService {
     session: SessionDetail | string,
     path: Coordinate[],
     returnScreenshot: boolean = false,
-    keys?: string[]
+    keys?: string[],
+    options: SmoothPointerOptions = {}
   ): Promise<ComputerActionResponse> {
     return this.executeRequest(session, {
       action: ComputerAction.DRAG,
       path,
       keys,
       returnScreenshot,
+      smooth: options.smooth,
+      durationMs: options.durationMs,
     });
   }
 
@@ -141,13 +183,16 @@ export class ComputerActionService extends BaseService {
     session: SessionDetail | string,
     x: number,
     y: number,
-    returnScreenshot: boolean = false
+    returnScreenshot: boolean = false,
+    options: SmoothPointerOptions = {}
   ): Promise<ComputerActionResponse> {
     return this.executeRequest(session, {
       action: ComputerAction.MOVE_MOUSE,
       x,
       y,
       returnScreenshot,
+      smooth: options.smooth,
+      durationMs: options.durationMs,
     });
   }
 
@@ -158,7 +203,8 @@ export class ComputerActionService extends BaseService {
     scrollX: number,
     scrollY: number,
     returnScreenshot: boolean = false,
-    keys?: string[]
+    keys?: string[],
+    options: SmoothPointerOptions = {}
   ): Promise<ComputerActionResponse> {
     return this.executeRequest(session, {
       action: ComputerAction.SCROLL,
@@ -168,6 +214,8 @@ export class ComputerActionService extends BaseService {
       scrollY,
       keys,
       returnScreenshot,
+      smooth: options.smooth,
+      durationMs: options.durationMs,
     });
   }
 
@@ -204,12 +252,17 @@ export class ComputerActionService extends BaseService {
   async mouseDown(
     session: SessionDetail | string,
     button: ComputerActionMouseButton = "left",
-    returnScreenshot: boolean = false
+    returnScreenshot: boolean = false,
+    options: MouseDownOptions = {}
   ): Promise<ComputerActionResponse> {
     return this.executeRequest(session, {
       action: ComputerAction.MOUSE_DOWN,
       button,
       returnScreenshot,
+      x: options.x,
+      y: options.y,
+      smooth: options.smooth,
+      durationMs: options.durationMs,
     });
   }
 

@@ -407,6 +407,9 @@ export { TeamCreditInfo } from "./team";
 export {
   ComputerAction,
   Coordinate,
+  SmoothPointerOptions,
+  MouseDownOptions,
+  TypeTextOptions,
   ClickActionParams,
   DragActionParams,
   PressKeysActionParams,
