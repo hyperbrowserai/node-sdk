@@ -66,8 +66,8 @@ for await (const { seq, event } of client.sessions.telemetry.stream(session.id, 
 ```
 
 The loop ends when the session does. A dropped connection is resumed after
-the last event received; a gap in `seq` means that events in between are no longer
-kept. Without `replay` or `lastEventId`, one that drops before the API
+the last event received. Without filters, a gap in `seq` means that events in
+between are no longer kept. Without `replay` or `lastEventId`, one that drops before the API
 has sent a position to resume from throws instead. To resume in another
 process, pass the last `seq` as `lastEventId`. `sessions.telemetry.list` reads the most recent events instead.
 Console text and URLs are written by the pages the browser visits: treat them as

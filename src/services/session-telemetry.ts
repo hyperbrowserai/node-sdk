@@ -69,7 +69,8 @@ export class SessionTelemetryService extends BaseService {
   /**
    * A session's events as they happen, until the session ends. Leaving the
    * loop closes the connection. A dropped connection is resumed after the last
-   * event received; a gap in `seq` means that events in between are gone.
+   * event received. Without filters, a gap in `seq` means that events in
+   * between are gone.
    *
    * Starts at new events; see `replay` and `lastEventId`. A session that has
    * already closed is replayed from its oldest event still kept.
