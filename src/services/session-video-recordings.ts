@@ -77,7 +77,7 @@ export class SessionVideoRecordingsService extends BaseService {
   /**
    * Wait for a stopped recording to be saved. Resolves when its status is
    * `completed` or `failed`, so check which; throws when `timeoutMs` passes
-   * first.
+   * first. The time is checked after each poll, so a slow request can run past it.
    */
   async waitUntilComplete(
     sessionId: string,
