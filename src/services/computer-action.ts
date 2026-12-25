@@ -13,34 +13,17 @@ import { BaseService } from "./base";
 import { HyperbrowserError } from "../client";
 
 /**
- * The session refuses an action it estimates at over 15 minutes. The estimate
- * is an average, so an accepted one can take somewhat longer.
- */
-const MAX_ACTION_DURATION_MS = 20 * 60 * 1000;
-/** The longest a smooth move takes when the caller doesn't set a duration. */
-const MAX_AUTOMATIC_MOVE_MS = 2_000;
-/** More than the average pause after any character of smooth typing, typos included. */
-const SMOOTH_CHARACTER_MS = 600;
-/** What sending one character costs on top of the caller's own delay. */
-const CHARACTER_OVERHEAD_MS = 50;
-
-/**
  * The most time that human-like or delayed input adds to an action. The request
  * must outlive it, or the client would give up while the input still runs.
  */
 const inputDurationMs = (params: ComputerActionParams): number => {
-  let duration = 0;
-  if (params.action === ComputerAction.TYPE_TEXT) {
-    if (params.smooth) {
-      duration = params.text.length * SMOOTH_CHARACTER_MS;
-    } else if (params.delayMs !== undefined) {
-      duration = params.text.length * (params.delayMs + CHARACTER_OVERHEAD_MS);
-    }
-  } else if ("smooth" in params && params.smooth) {
-    const moves = params.action === ComputerAction.DRAG ? params.path.length : 1;
-    duration = (params.durationMs ?? 0) + moves * MAX_AUTOMATIC_MOVE_MS;
-  }
-  return Math.min(duration, MAX_ACTION_DURATION_MS);
+  const paced =
+    ("smooth" in params && params.smooth) || ("delayMs" in params && params.delayMs !== undefined);
+  if (!paced) return 0;
+  // Up to 10 seconds for a pointer move, and 2 for each character or drag point.
+  const steps = "text" in params ? params.text.length : "path" in params ? params.path.length : 0;
+  // The session refuses input that it estimates at over 15 minutes.
+  return Math.min(10_000 + steps * 2_000, 20 * 60_000);
 };
 
 export class ComputerActionService extends BaseService {
