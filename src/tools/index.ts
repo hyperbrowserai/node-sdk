@@ -53,6 +53,7 @@ const errorText = (error: HyperbrowserError): string =>
 /** What the model passes to `playwright_execute`. */
 export interface PlaywrightExecuteToolParams {
   code: string;
+  target_id?: string | null;
   timeout_seconds?: number | null;
 }
 
@@ -233,10 +234,11 @@ export class PlaywrightExecuteTool {
   ): Promise<string> {
     try {
       // Only what the tool offers: the application picks the executor, not the model.
-      const { code, timeout_seconds: timeoutSeconds } = params;
+      const { code, target_id: targetId, timeout_seconds: timeoutSeconds } = params;
       return JSON.stringify(
         await hb.sessions.playwright.execute(sessionId, {
           code,
+          ...(targetId == null ? {} : { targetId }),
           ...(timeoutSeconds == null ? {} : { timeoutSeconds }),
         })
       );

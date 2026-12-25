@@ -9,9 +9,15 @@ export interface PlaywrightExecuteParams {
    * Name of the executor to run in: 1–64 letters, digits, underscores or
    * dashes. Executors run at the same time, each with a tab of its own. Calls
    * to one executor run one after another. Default: "default", which uses the
-   * session's visible tab.
+   * tab in front.
    */
   executor?: string;
+  /**
+   * Tab the default executor runs in, by its `targetId`. Needed when several
+   * tabs are open and it is not certain which one is in front, which is an
+   * error that lists them.
+   */
+  targetId?: string;
   /** Seconds the code may run: 1–120, default 60. */
   timeoutSeconds?: number;
 }
@@ -25,6 +31,8 @@ export interface SessionCodeError {
 
 export interface PlaywrightExecuteTab {
   targetId: string;
+  /** The tab's URL when the code ended. */
+  url: string;
   /** Whether this call opened the tab. */
   created: boolean;
 }
@@ -65,6 +73,11 @@ export interface ReplExecuteParams {
   code: string;
   /** Start a fresh REPL first. */
   reset?: boolean;
+  /**
+   * Tab to use from now on, by its `targetId`. The REPL starts in the tab in
+   * front and then stays in its tab.
+   */
+  targetId?: string;
   /** Seconds the code may run: 1–120, default 60. */
   timeoutSeconds?: number;
 }
@@ -82,6 +95,8 @@ export interface ReplExecuteResponse {
   contentTruncated: boolean;
   durationMs: number;
   error: SessionCodeError | null;
+  /** The tab that `page` was when the code ended. */
+  tab?: PlaywrightExecuteTab;
   /** Whether this call ended the REPL. The next one starts a fresh one. */
   replTerminated: boolean;
 }

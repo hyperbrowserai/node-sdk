@@ -34,7 +34,7 @@ test("runs Playwright code and types its result", async () => {
     success: true,
     result: { snake_key: 1 },
     executor: "a",
-    tab: { targetId: "t" },
+    tab: { targetId: "t", url: "https://a.test/", created: false },
   };
   answer(response);
   const result = await client().sessions.playwright.execute<{ snake_key: number }>("s/1", {
@@ -56,10 +56,12 @@ test("code that throws resolves, in both", async () => {
   const { playwright, repl } = client().sessions;
   expect((await playwright.execute("s", { code: "throw 1" })).success).toBe(false);
   expect(sent().timeout).toBe(95_000);
-  expect((await repl.execute("s", { code: "throw 1", reset: true })).error?.message).toBe("no");
+  expect(
+    (await repl.execute("s", { code: "throw 1", reset: true, targetId: "t" })).error?.message
+  ).toBe("no");
   expect(sent()).toMatchObject({
     route: "POST /api/session/s/repl",
-    body: { code: "throw 1", reset: true },
+    body: { code: "throw 1", reset: true, targetId: "t" },
   });
   await client(200_000).sessions.repl.reset("s");
   expect(sent()).toMatchObject({ body: { reset: true }, timeout: 200_000 });
@@ -142,8 +144,8 @@ test("the tool returns results and errors as text for the model", async () => {
     result: 1,
   });
   expect(sent().body).toEqual({ code: "return 1" });
-  await run({ code: "1", timeout_seconds: 5 });
-  expect(sent().body).toEqual({ code: "1", timeoutSeconds: 5 });
+  await run({ code: "1", target_id: "t", timeout_seconds: 5 });
+  expect(sent().body).toEqual({ code: "1", targetId: "t", timeoutSeconds: 5 });
   answer({ message: "lost", code: "outcome_unknown", retryable: false }, 502);
   expect((await run({ code: "1" })).error).toMatchObject({
     code: "outcome_unknown",
