@@ -28,6 +28,7 @@ const recording: VideoRecording = {
   status: "recording",
   frameRate: 10,
   maxDurationSeconds: null,
+  recordAudio: false,
   startedAt: "2026-12-25T00:00:00.000Z",
   stoppedAt: null,
   stopReason: null,
@@ -55,7 +56,13 @@ test("starts with and without options", async () => {
   expect(await recordings.start("a/b")).toEqual(recording);
   expect(lastCall()).toEqual({ url: base, method: "POST", body: {} });
 
-  const params = { name: "checkout", frameRate: 5, maxDurationSeconds: 60, markAgentSteps: false };
+  const params = {
+    name: "checkout",
+    frameRate: 5,
+    maxDurationSeconds: 60,
+    markAgentSteps: false,
+    recordAudio: true,
+  };
   respond(recording, 201);
   await recordings.start("a/b", params);
   expect(lastCall().body).toEqual(params);

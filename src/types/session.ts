@@ -252,6 +252,11 @@ export interface CreateSessionParams {
   annoyances?: boolean;
   enableWebRecording?: boolean;
   enableVideoWebRecording?: boolean;
+  /**
+   * Add the browser's sound to the whole-session video. Needs
+   * `enableVideoWebRecording`, and audio must be enabled for your team.
+   */
+  videoRecordingAudio?: boolean;
   enableLogCapture?: boolean;
   allowInternetAccess?: boolean;
   allowOut?: string[];
@@ -426,6 +431,11 @@ export interface StartVideoRecordingParams {
   maxDurationSeconds?: number;
   /** Add a marker for each step a computer-use agent takes in the session. Default true. */
   markAgentSteps?: boolean;
+  /**
+   * Record the browser's sound too. Default false. Audio must be enabled for
+   * your team; otherwise this fails with the code `audio_unavailable`.
+   */
+  recordAudio?: boolean;
 }
 
 export interface AddVideoRecordingMarkerParams {
@@ -450,6 +460,7 @@ export interface VideoRecording {
   status: VideoRecordingStatus;
   frameRate: number;
   maxDurationSeconds: number | null;
+  recordAudio: boolean;
   startedAt: string | null;
   stoppedAt: string | null;
   stopReason: VideoRecordingStopReason | null;

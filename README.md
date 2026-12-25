@@ -73,6 +73,10 @@ A recording also stops and saves by itself after `maxDurationSeconds` and when t
 session ends. Two can run at once. To mark the video of the whole session, pass
 `session.videoRecordingId` instead.
 
+If audio is enabled for your team, pass `recordAudio: true` to record the browser's
+sound as well, or create the session with `enableVideoWebRecording` and
+`videoRecordingAudio` to add it to the whole-session video.
+
 See the [recordings guide](https://hyperbrowser.ai/docs/sessions/recordings).
 
 ## Web Bot Auth
