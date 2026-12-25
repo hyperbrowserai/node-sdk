@@ -39,6 +39,14 @@ export interface SessionLaunchState {
   webBotAuth?: SessionWebBotAuth;
   /** The page the browser was asked to open when it started. */
   startUrl?: string;
+  /** The Chrome policies the browser started with. */
+  chromePolicy?: Record<string, unknown>;
+  /** The browser's time zone. Older names can appear, such as `Asia/Calcutta`. */
+  timezone?: string;
+  /** What decided the time zone: the request, the proxy or the region. */
+  timezoneSource?: "request" | "proxy" | "region";
+  /** The browser's language. Not present for Ultra Stealth sessions. */
+  locale?: string;
   useUltraStealth?: boolean;
   useStealth?: boolean;
   useProxy?: boolean;
@@ -238,6 +246,27 @@ export interface CreateSessionParams {
    * the page fails: see the `start_url_failed` event log.
    */
   startUrl?: string;
+  /**
+   * Chrome enterprise policies for the session, by their Chrome names, such as
+   * `{ DefaultPopupsSetting: 1 }`. Policies that are not accepted fail with
+   * status 400 and the code `CHROME_POLICY_NOT_ALLOWED`. Must be enabled for
+   * your team; only applies when creating a session, and cannot be combined
+   * with `startFromSnapshot`.
+   */
+  chromePolicy?: Record<string, unknown>;
+  /**
+   * The time zone pages see, as an IANA name such as `Europe/Berlin`. Defaults
+   * to the proxy's location, else the session's region. Must be enabled for
+   * your team; only applies when creating a session.
+   */
+  timezone?: string;
+  /**
+   * The browser's language, such as `de` or `de-DE`: sets
+   * `navigator.languages` and the `Accept-Language` header. Defaults to
+   * English. Must be enabled for your team; only applies when creating a
+   * session, and cannot be combined with `useUltraStealth`.
+   */
+  locale?: string;
   /** Enable page-provided WebMCP tools. Defaults to false on the server. */
   enableWebMcp?: boolean;
   /**
@@ -268,6 +297,7 @@ export interface CreateSessionParams {
   operatingSystems?: OperatingSystem[];
   device?: ("desktop" | "mobile")[];
   platform?: Platform[];
+  /** @deprecated The server ignores this option. Use `locale` to set the browser's language. */
   locales?: ISO639_1[];
   screen?: ScreenConfig;
   solveCaptchas?: boolean;
