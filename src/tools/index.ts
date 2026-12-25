@@ -229,7 +229,14 @@ export class PlaywrightExecuteTool {
     params: PlaywrightExecuteToolParams
   ): Promise<string> {
     try {
-      const { code, timeout_seconds: timeoutSeconds } = params;
+      const { code, timeout_seconds: timeoutSeconds, ...others } = params;
+      // `executor` too: the application picks one, not the model.
+      const unknown = Object.entries(others).filter(([, value]) => value != null);
+      if (unknown.length > 0) {
+        throw new TypeError(
+          `not an argument of this tool: ${unknown.map(([key]) => key).join(", ")}`
+        );
+      }
       return JSON.stringify(
         await hb.sessions.playwright.execute(sessionId, {
           code,

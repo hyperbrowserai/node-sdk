@@ -165,6 +165,10 @@ test("the tool returns results and errors as text for the model", async () => {
   });
   expect((await run({ code: 1 })).error.code).toBe("invalid_request");
   expect((await run({ code: "1", timeout_seconds: 500 })).error.code).toBe("invalid_request");
+  expect((await run({ code: "1", executor: "other" })).error).toMatchObject({
+    code: "invalid_request",
+    message: "not an argument of this tool: executor",
+  });
   const { openaiToolDefinition, anthropicToolDefinition } = PlaywrightExecuteTool;
   expect(openaiToolDefinition.function.name).toBe(anthropicToolDefinition.name);
   expect(openaiToolDefinition.function.parameters).toBe(anthropicToolDefinition.input_schema);
