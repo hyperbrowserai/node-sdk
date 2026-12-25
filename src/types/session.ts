@@ -37,6 +37,8 @@ export interface SessionLaunchState {
   enableWebMcp?: boolean;
   /** Present only for a session that signs its requests with Web Bot Auth. */
   webBotAuth?: SessionWebBotAuth;
+  /** The page the browser was asked to open when it started. */
+  startUrl?: string;
   useUltraStealth?: boolean;
   useStealth?: boolean;
   useProxy?: boolean;
@@ -77,6 +79,9 @@ export interface SessionCreditBreakdown {
 
 export interface Session {
   id: string;
+  /** The name given at creation. Methods that take a session ID accept it too. */
+  name?: string | null;
+  tags?: Record<string, string>;
   teamId: string;
   status: SessionStatus;
   startTime?: number;
@@ -110,6 +115,13 @@ export interface SessionGetParams {
 
 export interface SessionListParams {
   status?: SessionStatus;
+  /** Only sessions with exactly this name. */
+  name?: string;
+  /**
+   * Only sessions with this tag: `"key:value"`, or `"key"` for any value.
+   * With several, sessions must have all of them.
+   */
+  tag?: string | string[];
   page?: number;
   limit?: number;
 }
@@ -208,6 +220,24 @@ export interface ProxyRoute {
 }
 
 export interface CreateSessionParams {
+  /**
+   * A name for the session, up to 255 letters, digits, `.`, `_` and `-`. It
+   * must be unique among your team's active sessions: if it is taken, creation
+   * fails with status 409 and the code `SESSION_NAME_IN_USE`. Methods that
+   * take a session ID accept the name too.
+   */
+  name?: string;
+  /**
+   * Up to 50 labels to find the session by. Don't put secrets or personal data
+   * in them.
+   */
+  tags?: Record<string, string>;
+  /**
+   * An http or https page for the browser to open when it starts. The session
+   * is returned without waiting for the page to load, and is created even if
+   * the page fails: see the `start_url_failed` event log.
+   */
+  startUrl?: string;
   /** Enable page-provided WebMCP tools. Defaults to false on the server. */
   enableWebMcp?: boolean;
   /**

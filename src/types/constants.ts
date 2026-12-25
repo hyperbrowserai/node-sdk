@@ -4,6 +4,7 @@ export type SessionEventLogType =
   | "captcha_error"
   | "file_downloaded"
   | "tab_opened"
+  | "start_url_failed"
   | "credential_filled"
   | "credential_fill_refused";
 export type ScrapeFormat = "markdown" | "html" | "links" | "screenshot";
