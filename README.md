@@ -234,6 +234,47 @@ await client.vaults.delete("prod-db");
 - A secret a vault uses can't be deleted (`SECRET_IN_USE`), nor a version a
   vault pins (`SECRET_VERSION_IN_USE`).
 
+### Collect a login from your user
+
+To store a login that belongs to someone else, send them a one-time link to a
+hosted page instead of handling their password yourself. The values are
+encrypted in their browser, no method returns them, and browser sessions can
+only fill them on the allowed origins; sandboxes can't receive them. Managed
+login is enabled per team: apply under Browsers > Managed login in the
+dashboard.
+
+```typescript
+const vault = await client.vaults.create({ name: "customer-42-github" });
+const link = await client.vaults.collectionLinks.create(vault.id, {
+  siteName: "GitHub",
+  fields: [
+    { entry: "USERNAME", type: "email" },
+    { entry: "PASSWORD", type: "password" },
+    { entry: "OTP", type: "totp", required: false },
+  ],
+  allowedOrigins: ["https://github.com"],
+});
+// Send link.url to your user. It's returned only here, and anyone who has it
+// can submit the form, so don't log it.
+
+const { status } = await client.vaults.collectionLinks.waitForCompletion(link.id);
+if (status === "completed") {
+  await client.sessions.create({ credentials: [{ vault: vault.name }] });
+}
+```
+
+- `waitForCompletion` returns when the link is `completed`, `expired` or
+  `revoked`; `timeoutMs` makes it give up sooner, with the code `wait_timeout`.
+  `list(vault)`, `get(linkId)` and `revoke(linkId)` manage links.
+- Links last 30 minutes unless `expiresInSeconds` (300-86400) says otherwise. A
+  vault can have 20 open links.
+- `allowedOrigins` is required when the vault doesn't have an entry yet. To
+  replace a collected login, create another link for the same entries.
+- `successUrl` and `errorUrl` must be on one of your team's redirect origins,
+  set in the dashboard.
+- Collected secrets have `browserOnly: true`, and `collectedAs` names the field
+  type.
+
 ### 1Password
 
 Sandbox processes, and an image's startup command, can read fields from a

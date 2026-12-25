@@ -72,6 +72,14 @@ export interface Secret {
    * from API versions before customer protection, which means `"platform"`.
    */
   protection?: string;
+  /**
+   * Collected from your user with `vaults.collectionLinks`: browser sessions
+   * can fill it, but it can't be passed to sandboxes. Absent from API versions
+   * before collection links.
+   */
+  browserOnly?: boolean;
+  /** The `CollectionFieldType` it was typed as, or null when it wasn't collected. */
+  collectedAs?: string | null;
   /** Bound into every envelope for this secret; the SDK uses it when encrypting. */
   encryptionContext: string;
   /** Null until a value is stored. */
