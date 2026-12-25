@@ -207,7 +207,31 @@ export interface ProxyRoute {
   proxy: "direct" | "default";
 }
 
+export interface SessionOtlpExportParams {
+  /** `false` keeps this session out of the team's OpenTelemetry export. */
+  enabled?: boolean;
+}
+
+/** A W3C trace context. */
+export interface SessionTraceContext {
+  traceparent: string;
+  tracestate?: string;
+}
+
 export interface CreateSessionParams {
+  /**
+   * Keep the session's events so `sessions.telemetry.stream` and
+   * `sessions.telemetry.list` can read them, while it runs and for an hour
+   * after it closes. Has to be enabled for your team.
+   */
+  telemetryStream?: boolean;
+  /**
+   * Whether the session is exported to the team's OpenTelemetry destination
+   * (`client.telemetry.destination`). On by default once there is one.
+   */
+  otlpExport?: SessionOtlpExportParams;
+  /** Makes the session's exported spans children of this span of yours. */
+  traceContext?: SessionTraceContext;
   /** Enable page-provided WebMCP tools. Defaults to false on the server. */
   enableWebMcp?: boolean;
   /**

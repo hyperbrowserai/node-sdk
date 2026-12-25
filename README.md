@@ -50,6 +50,44 @@ status and truncation metadata before using output. Public types, including
 See the [WebMCP guide](https://hyperbrowser.ai/docs/sessions/webmcp) for complete
 examples, cancellation behavior, human submission, and limits.
 
+## Live telemetry
+
+Follow what happens in a session: console output, network responses,
+navigations, CAPTCHAs, downloads, credential fills and agent steps.
+
+```typescript
+const session = await client.sessions.create({ telemetryStream: true });
+
+for await (const { seq, event } of client.sessions.telemetry.stream(session.id, {
+  types: ["console_error", "captcha_detected"],
+})) {
+  if (event.type === "console_error") console.log(seq, event.data.text);
+}
+```
+
+The loop ends when the session does. A dropped connection is resumed without
+missing events; to resume in another process, pass the last `seq` as
+`lastEventId`. `sessions.telemetry.list` reads the most recent events instead.
+Console text and URLs are written by the pages the browser visits: treat them as
+untrusted input.
+
+## OpenTelemetry export
+
+Send every session's logs and traces to your own OTLP/HTTP receiver:
+
+```typescript
+await client.telemetry.destination.set({
+  endpoint: "https://otel.example.com",
+  headers: { "x-api-key": process.env.OTEL_KEY! },
+});
+const { success, results } = await client.telemetry.destination.test();
+```
+
+Pass `traceContext: { traceparent }` when creating a session or an agent task's
+`sessionOptions` to make it part of a trace of yours, or
+`otlpExport: { enabled: false }` to leave a session out. Both features are enabled
+for teams on request.
+
 ## Web Bot Auth
 
 A session can sign its requests with Web Bot Auth so websites can verify that they
