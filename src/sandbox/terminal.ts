@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import { RuntimeTransport } from "./base";
-import { AsyncEventQueue, openRuntimeWebSocket, toWebSocketUrl } from "./ws";
+import { connectRuntimeWebSocket, RuntimeSocketConnectionResolver } from "./runtime-socket";
+import { AsyncEventQueue } from "./ws";
 import {
   SandboxTerminalCreateParams,
   SandboxTerminalEvent,
@@ -35,12 +36,6 @@ interface RawPTYOutput {
   seq: number;
   data: string;
   timestamp: number;
-}
-
-interface RuntimeConnectionInfo {
-  sandboxId: string;
-  baseUrl: string;
-  token: string;
 }
 
 const DEFAULT_TERMINAL_KILL_WAIT_MS = 5_000;
@@ -182,7 +177,7 @@ export class SandboxTerminalConnection {
 export class SandboxTerminalHandle {
   constructor(
     private readonly transport: RuntimeTransport,
-    private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
+    private readonly getConnectionInfo: RuntimeSocketConnectionResolver,
     private status: SandboxTerminalStatus,
     private readonly runtimeProxyOverride?: string
   ) {}
@@ -270,27 +265,17 @@ export class SandboxTerminalHandle {
   }
 
   async attach(cursor?: number | string): Promise<SandboxTerminalConnection> {
-    const connectionInfo = await this.getConnectionInfo();
-    const query = new URLSearchParams({
-      sessionId: connectionInfo.sandboxId,
-    });
-    if (cursor !== undefined) {
-      query.set("cursor", String(cursor));
-    }
-    const target = toWebSocketUrl(
-      connectionInfo.baseUrl,
-      `/sandbox/pty/${this.id}/ws?${query.toString()}`,
+    const ws = await connectRuntimeWebSocket(
+      this.getConnectionInfo,
+      ({ sandboxId }) => {
+        const query = new URLSearchParams({ sessionId: sandboxId });
+        if (cursor !== undefined) {
+          query.set("cursor", String(cursor));
+        }
+        return `/sandbox/pty/${this.id}/ws?${query.toString()}`;
+      },
       this.runtimeProxyOverride
     );
-
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${connectionInfo.token}`,
-    };
-    if (target.hostHeader) {
-      headers.Host = target.hostHeader;
-    }
-
-    const ws = await openRuntimeWebSocket(target, headers);
 
     const connection = new SandboxTerminalConnection(ws);
     ws.resume?.();
@@ -301,7 +286,7 @@ export class SandboxTerminalHandle {
 export class SandboxTerminalApi {
   constructor(
     private readonly transport: RuntimeTransport,
-    private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
+    private readonly getConnectionInfo: RuntimeSocketConnectionResolver,
     private readonly runtimeProxyOverride?: string
   ) {}
 

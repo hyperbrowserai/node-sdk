@@ -423,12 +423,12 @@ export class SandboxHandle<C extends keyof DetailByRuntime = keyof DetailByRunti
     });
     this.files = new SandboxFilesApi(
       this.transport,
-      () => this.resolveRuntimeSocketConnectionInfo(),
+      (forceRefresh) => this.resolveRuntimeConnection(forceRefresh),
       service.runtimeProxyOverride
     );
     this.terminal = new SandboxTerminalApi(
       this.transport,
-      () => this.resolveRuntimeSocketConnectionInfo(),
+      (forceRefresh) => this.resolveRuntimeConnection(forceRefresh),
       service.runtimeProxyOverride
     );
     this.pty = this.terminal;
@@ -703,19 +703,6 @@ export class SandboxHandle<C extends keyof DetailByRuntime = keyof DetailByRunti
     forceRefresh: boolean = false
   ): Promise<RuntimeConnection> {
     const session = await this.ensureRuntimeSession(forceRefresh);
-    return {
-      sandboxId: this.id,
-      baseUrl: session.runtime.baseUrl,
-      token: session.token,
-    };
-  }
-
-  private async resolveRuntimeSocketConnectionInfo(): Promise<{
-    sandboxId: string;
-    baseUrl: string;
-    token: string;
-  }> {
-    const session = await this.ensureRuntimeSession();
     return {
       sandboxId: this.id,
       baseUrl: session.runtime.baseUrl,
