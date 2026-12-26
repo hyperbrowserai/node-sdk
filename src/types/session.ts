@@ -11,6 +11,7 @@ import {
   State,
 } from "./constants";
 import { SessionCredential, SessionCredentialSource, SessionVault } from "./credential";
+import type { SandboxRuntimeTarget } from "./sandbox";
 
 export type SessionStatus = "active" | "closed" | "close-error" | "error";
 export type BrowserMemorySize = "small" | "medium" | "large";
@@ -51,6 +52,7 @@ export interface SessionLaunchState {
   allowInternetAccess?: boolean;
   allowOut?: string[];
   denyOut?: string[];
+  privateHosts?: string[];
   acceptCookies?: boolean;
   solverType?: CaptchaSolverType;
   profile?: SessionProfile;
@@ -98,10 +100,37 @@ export interface SessionDetail extends Session {
   liveUrl?: string;
   liveDomain?: string;
   token: string;
+  /** Runtime token for eligible VM-backed browser sessions. */
+  sandboxRuntimeToken?: string;
   /** The secrets attached at creation, when any were requested. */
   credentials?: SessionCredential[];
   /** The vaults attached at creation, by reference, when credentials were requested. */
   vaults?: SessionVault[];
+}
+
+/**
+ * Runtime connection details for an eligible VM-backed browser session,
+ * returned by `GET /api/sandbox/:id`. Unlike `SandboxDetail`, browser sessions
+ * do not expose sandbox-only resource fields (`cpu`, `memoryMiB`, `diskMiB`,
+ * `exposedPorts`, etc.).
+ */
+export interface SessionRuntimeDetail {
+  id: string;
+  teamId: string;
+  status: SessionStatus;
+  startTime?: number | null;
+  endTime?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  sessionUrl: string;
+  launchState?: SessionLaunchState | null;
+  creditsUsed: number | null;
+  region: SessionRegion;
+  duration: number;
+  proxyBytesUsed?: number | null;
+  runtime: SandboxRuntimeTarget;
+  token: string | null;
+  tokenExpiresAt: string | null;
 }
 
 export interface SessionGetParams {
@@ -226,6 +255,16 @@ export interface CreateSessionParams {
    * be combined with `allowInternetAccess: false`, `allowOut` or `denyOut`.
    */
   proxyRoutes?: ProxyRoute[];
+  /**
+   * Private network destinations the browser session may reach through a
+   * tunnel or VPN running inside the session (e.g. Tailscale or WireGuard).
+   * Accepts exact hostnames ("internal.corp"), single leading wildcards
+   * ("*.internal.corp"), private IPv4 ("10.0.0.5") or bracketed IPv6 ULA
+   * ("[fd00::1]") addresses, canonical private CIDRs ("10.0.0.0/8",
+   * "100.64.0.0/10", "fd00::/8"), and optional ports ("internal.corp:8443",
+   * "[fd00::1]:8080").
+   */
+  privateHosts?: string[];
   useUltraStealth?: boolean;
   useStealth?: boolean;
   useProxy?: boolean;

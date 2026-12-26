@@ -138,6 +138,7 @@ export {
   SessionStatus,
   Session,
   SessionDetail,
+  SessionRuntimeDetail,
   SessionGetParams,
   SessionListParams,
   SessionListResponse,
