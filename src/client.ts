@@ -62,7 +62,7 @@ export class HyperbrowserClient {
       );
     }
 
-    this.sessions = new SessionsService(apiKey, baseUrl, timeout);
+    this.sessions = new SessionsService(apiKey, baseUrl, timeout, runtimeProxyOverride);
     this.scrape = new ScrapeService(apiKey, baseUrl, timeout);
     this.crawl = new CrawlService(apiKey, baseUrl, timeout);
     this.extract = new ExtractService(apiKey, baseUrl, timeout);

@@ -5,7 +5,8 @@ import WebSocket from "ws";
 import { Readable } from "stream";
 import { HyperbrowserError } from "../error";
 import { RuntimeTransport } from "./base";
-import { AsyncEventQueue, openRuntimeWebSocket, toWebSocketUrl } from "./ws";
+import { connectRuntimeWebSocket, RuntimeSocketConnectionResolver } from "./runtime-socket";
+import { AsyncEventQueue } from "./ws";
 import {
   SandboxFileUploadStream,
   SandboxFileUploadStreamOptions,
@@ -89,12 +90,6 @@ interface FileMoveCopyWireResponse {
 
 interface FileWatchStatusResponse {
   watch: SandboxFileWatchStatus;
-}
-
-interface RuntimeConnectionInfo {
-  sandboxId: string;
-  baseUrl: string;
-  token: string;
 }
 
 const normalizeFileType = (value?: string): SandboxFileType | undefined => {
@@ -239,7 +234,7 @@ export class SandboxFileWatchHandle {
   private readonly connections = new Set<WebSocket>();
   constructor(
     private readonly transport: RuntimeTransport,
-    private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
+    private readonly getConnectionInfo: RuntimeSocketConnectionResolver,
     private status: SandboxFileWatchStatus,
     private readonly runtimeProxyOverride?: string
   ) {}
@@ -297,23 +292,15 @@ export class SandboxFileWatchHandle {
         code: "request_aborted",
         service: "runtime",
       });
-    const connectionInfo = await this.getConnectionInfo();
-    const target = toWebSocketUrl(
-      connectionInfo.baseUrl,
-      `/sandbox/files/watch/${encodeURIComponent(this.status.id)}/${route}?sessionId=${encodeURIComponent(
-        connectionInfo.sandboxId
-      )}${cursor !== undefined ? `&cursor=${encodeURIComponent(String(cursor))}` : ""}`,
-      this.runtimeProxyOverride
+    const ws = await connectRuntimeWebSocket(
+      this.getConnectionInfo,
+      ({ sandboxId }) =>
+        `/sandbox/files/watch/${encodeURIComponent(this.status.id)}/${route}?sessionId=${encodeURIComponent(
+          sandboxId
+        )}${cursor !== undefined ? `&cursor=${encodeURIComponent(String(cursor))}` : ""}`,
+      this.runtimeProxyOverride,
+      { signal }
     );
-
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${connectionInfo.token}`,
-    };
-    if (target.hostHeader) {
-      headers.Host = target.hostHeader;
-    }
-
-    const ws = await openRuntimeWebSocket(target, headers, { signal });
     this.connections.add(ws);
     const queue = new AsyncEventQueue<SandboxFileWatchStreamEvent>();
     const abort = () => {
@@ -458,7 +445,7 @@ export class SandboxWatchDirHandle {
 export class SandboxFilesApi {
   constructor(
     private readonly transport: RuntimeTransport,
-    private readonly getConnectionInfo: () => Promise<RuntimeConnectionInfo>,
+    private readonly getConnectionInfo: RuntimeSocketConnectionResolver,
     private readonly runtimeProxyOverride?: string,
     private readonly defaultRunAs?: string
   ) {}
