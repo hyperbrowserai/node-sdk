@@ -1,8 +1,9 @@
 import { Readable } from "stream";
 import { StringDecoder } from "string_decoder";
-import fetch, { RequestInit, Response } from "node-fetch";
+import { RequestInit, Response } from "node-fetch";
 import { errorRequestPath, HyperbrowserError, networkErrorMessage } from "../error";
 import { isRetryableNetworkError, RETRYABLE_STATUS_CODES } from "../retry";
+import { fetchRedirectSafe } from "../redirects";
 import { resolveRuntimeTransportTarget } from "./ws";
 
 export interface RuntimeConnection {
@@ -427,7 +428,11 @@ export class RuntimeTransport {
       upload?.removeListener("data", uploadProgress);
     };
     try {
-      const response = await fetch(target.url, { ...init, headers, signal: controller.signal });
+      const response = await fetchRedirectSafe(
+        target.url,
+        { ...init, headers, signal: controller.signal },
+        { path, service: "runtime" }
+      );
       clearTimeout(timer);
       upload?.removeListener("data", uploadProgress);
       // Header and body budgets are separate. Streams use a read-idle budget.

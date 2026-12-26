@@ -1,10 +1,11 @@
-import fetch, { HeadersInit, RequestInit, Response } from "node-fetch";
+import { HeadersInit, RequestInit, Response } from "node-fetch";
 import {
   errorRequestPath,
   HyperbrowserError,
   networkErrorMessage,
   ResponseDecodingError,
 } from "../error";
+import { fetchRedirectSafe } from "../redirects";
 import {
   getRetryDelayMs,
   isRetryableNetworkError,
@@ -116,17 +117,21 @@ export class BaseService {
 
       const requestTimeout = init?.timeout ?? this.timeout;
 
-      response = await fetch(url.toString(), {
-        ...init,
-        timeout: requestTimeout,
-        headers: {
-          "x-api-key": this.apiKey,
-          ...(contentTypeKey && init?.headers
-            ? { "content-type": init.headers[contentTypeKey] as string }
-            : { "content-type": "application/json" }),
-          ...init?.headers,
+      response = await fetchRedirectSafe(
+        url.toString(),
+        {
+          ...init,
+          timeout: requestTimeout,
+          headers: {
+            "x-api-key": this.apiKey,
+            ...(contentTypeKey && init?.headers
+              ? { "content-type": init.headers[contentTypeKey] as string }
+              : { "content-type": "application/json" }),
+            ...init?.headers,
+          },
         },
-      });
+        { path, service: "control" }
+      );
 
       if (!response.ok) {
         let errorMessage: string;
