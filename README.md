@@ -50,6 +50,40 @@ status and truncation metadata before using output. Public types, including
 See the [WebMCP guide](https://hyperbrowser.ai/docs/sessions/webmcp) for complete
 examples, cancellation behavior, human submission, and limits.
 
+## Session names, tags and start URL
+
+```typescript
+const session = await client.sessions.create({
+  name: "checkout-bot",
+  tags: { env: "prod", customer: "acme" },
+  startUrl: "https://example.com",
+});
+
+await client.sessions.get("checkout-bot"); // methods take the name or the ID
+await client.sessions.updateTags("checkout-bot", { env: "staging" }); // replaces all tags
+await client.sessions.list({ status: "active", tag: ["env:staging"] });
+```
+
+A name must be unique among your team's active sessions. Creating a second one
+fails with status 409 and the code `SESSION_NAME_IN_USE`. Don't put secrets or
+personal data in tags. These options only apply to `sessions.create`.
+
+## Human-like input
+
+Mouse and typing actions accept options that move the pointer along a curved path
+and type with uneven pauses. They are off by default.
+
+```typescript
+await client.computerAction.moveMouse(session, 640, 360, false, { smooth: true });
+await client.computerAction.typeText(session, "hello", false, {
+  smooth: true,
+  typoChance: 0.02,
+});
+```
+
+Slow input keeps the request open until it is done. The client extends its timeout
+for it, and an action estimated to take over 15 minutes is refused.
+
 ## Web Bot Auth
 
 A session can sign its requests with Web Bot Auth so websites can verify that they

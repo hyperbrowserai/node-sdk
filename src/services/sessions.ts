@@ -12,6 +12,7 @@ import {
   GetSessionDownloadsUrlResponse,
   GetSessionRecordingUrlResponse,
   GetSessionVideoRecordingUrlResponse,
+  Session,
   SessionDetail,
   SessionRuntimeDetail,
   SessionListParams,
@@ -81,6 +82,11 @@ class SessionEventLogsService extends BaseService {
   }
 }
 
+/**
+ * Manages browser sessions. Methods that take a session ID also accept the name
+ * the session was created with. A name means the active session that has it, or
+ * else the latest one.
+ */
 export class SessionsService extends BaseService {
   public readonly eventLogs: SessionEventLogsService;
   public readonly webmcp: WebMCPService;
@@ -250,6 +256,8 @@ export class SessionsService extends BaseService {
     try {
       return await this.request<SessionListResponse>("/sessions", undefined, {
         status: params.status,
+        name: params.name,
+        tag: params.tag,
         page: params.page,
         limit: params.limit,
       });
@@ -258,6 +266,25 @@ export class SessionsService extends BaseService {
         throw error;
       }
       throw new HyperbrowserError("Failed to list sessions", undefined);
+    }
+  }
+
+  /**
+   * Replace all tags of a session. The session may have stopped already.
+   * @param id The ID or name of the session
+   * @param tags The new tags. Pass `{}` to remove them all
+   */
+  async updateTags(id: string, tags: Record<string, string>): Promise<Session> {
+    try {
+      return await this.request<Session>(`/session/${id}/tags`, {
+        method: "PUT",
+        body: JSON.stringify({ tags }),
+      });
+    } catch (error) {
+      if (error instanceof HyperbrowserError) {
+        throw error;
+      }
+      throw new HyperbrowserError(`Failed to update tags of session ${id}`, undefined);
     }
   }
 
