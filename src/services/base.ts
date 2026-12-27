@@ -91,6 +91,55 @@ export class BaseService {
     params?: Record<string, string | number | string[] | undefined>,
     fullUrl: boolean = false
   ): Promise<T> {
+    const response = await this.send(path, init, params, fullUrl);
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      throw this.transportError(error, path, init, response);
+    }
+    if (!text) return {} as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch (cause) {
+      throw new HyperbrowserError("Failed to parse JSON response", {
+        statusCode: response.status,
+        requestId: getRequestId(response),
+        retryable: false,
+        service: "control",
+        cause,
+        method: init?.method ?? "GET",
+        path: errorRequestPath(path),
+      });
+    }
+  }
+
+  /** Wraps a failure below HTTP: the connection, a timeout or an abort. */
+  protected transportError(
+    error: unknown,
+    path: string,
+    init?: RequestInit,
+    response?: Response
+  ): HyperbrowserError {
+    return new HyperbrowserError(networkErrorMessage(error, "Unknown error occurred"), {
+      code: init?.signal?.aborted ? "request_aborted" : undefined,
+      retryable: !init?.signal?.aborted && isRetryableNetworkError(error),
+      method: init?.method ?? "GET",
+      path: errorRequestPath(path),
+      service: "control",
+      cause: error,
+      statusCode: response?.status,
+      requestId: response ? getRequestId(response) : undefined,
+    });
+  }
+
+  /** Sends one request and returns its response, body unread; throws unless it is a 2xx. */
+  protected async send(
+    path: string,
+    init?: RequestInit,
+    params?: Record<string, string | number | string[] | undefined>,
+    fullUrl: boolean = false
+  ): Promise<Response> {
     let response: Response | undefined;
     try {
       const url = new URL(fullUrl ? path : `${this.baseUrl}/api${path}`);
@@ -181,39 +230,12 @@ export class BaseService {
         });
       }
 
-      const text = await response.text();
-      if (!text) return {} as T;
-      try {
-        return JSON.parse(text) as T;
-      } catch (cause) {
-        throw new HyperbrowserError("Failed to parse JSON response", {
-          statusCode: response.status,
-          requestId: getRequestId(response),
-          retryable: false,
-          service: "control",
-          cause,
-          method: init?.method ?? "GET",
-          path: errorRequestPath(path),
-        });
-      }
+      return response;
     } catch (error) {
       if (error instanceof HyperbrowserError) {
         throw error;
       }
-
-      throw new HyperbrowserError(
-        networkErrorMessage(error, "Unknown error occurred"),
-        {
-          code: init?.signal?.aborted ? "request_aborted" : undefined,
-          retryable: !init?.signal?.aborted && isRetryableNetworkError(error),
-          method: init?.method ?? "GET",
-          path: errorRequestPath(path),
-          service: "control",
-          cause: error,
-          statusCode: response?.status,
-          requestId: response ? getRequestId(response) : undefined,
-        }
-      );
+      throw this.transportError(error, path, init, response);
     }
   }
 }

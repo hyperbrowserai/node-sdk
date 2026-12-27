@@ -33,6 +33,7 @@ import { optionalInteger, optionalNumber } from "./normalize";
 import { SessionRuntimeHandle } from "./session-runtime";
 import { WebMCPService } from "./webmcp";
 import { CredentialsService } from "./credentials";
+import { SessionTelemetryService } from "./session-telemetry";
 import { HyperbrowserError } from "../client";
 
 export { SessionRuntimeHandle } from "./session-runtime";
@@ -83,6 +84,7 @@ class SessionEventLogsService extends BaseService {
 
 export class SessionsService extends BaseService {
   public readonly eventLogs: SessionEventLogsService;
+  public readonly telemetry: SessionTelemetryService;
   public readonly webmcp: WebMCPService;
   public readonly credentials: CredentialsService;
   public readonly runtimeTimeout: number;
@@ -93,6 +95,7 @@ export class SessionsService extends BaseService {
     this.runtimeTimeout = timeout;
     this.runtimeProxyOverride = runtimeProxyOverride;
     this.eventLogs = new SessionEventLogsService(apiKey, baseUrl, timeout);
+    this.telemetry = new SessionTelemetryService(apiKey, baseUrl, timeout);
     this.webmcp = new WebMCPService(apiKey, baseUrl, timeout);
     this.credentials = new CredentialsService(apiKey, baseUrl, timeout);
   }

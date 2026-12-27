@@ -1,5 +1,6 @@
 export { HyperbrowserConfig } from "./config";
 export * from "./webmcp";
+export * from "./telemetry";
 export {
   StartCrawlJobParams,
   StartCrawlJobResponse,
@@ -169,6 +170,8 @@ export {
   SessionCreditBreakdown,
   StartSessionFromSnapshotParams,
   WebBotAuthParams,
+  SessionOtlpExportParams,
+  SessionTraceContext,
   ProxyRoute,
   UpdateSessionProfileParams,
   UpdateSessionProxyLocationParams,

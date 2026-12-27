@@ -20,6 +20,7 @@ import { SandboxesService } from "./services/sandboxes";
 import { VolumesService } from "./services/volumes";
 import { SecretsService } from "./services/secrets";
 import { VaultsService } from "./services/vaults";
+import { TelemetryService } from "./services/telemetry";
 
 import { HyperbrowserError } from "./error";
 export { HyperbrowserError } from "./error";
@@ -49,6 +50,7 @@ export class HyperbrowserClient {
   public readonly volumes: VolumesService;
   public readonly secrets: SecretsService;
   public readonly vaults: VaultsService;
+  public readonly telemetry: TelemetryService;
 
   constructor(config: HyperbrowserConfig = {}) {
     const apiKey = config.apiKey || process.env["HYPERBROWSER_API_KEY"];
@@ -75,6 +77,7 @@ export class HyperbrowserClient {
     this.volumes = new VolumesService(apiKey, baseUrl, timeout);
     this.secrets = new SecretsService(apiKey, baseUrl, timeout);
     this.vaults = new VaultsService(apiKey, baseUrl, timeout);
+    this.telemetry = new TelemetryService(apiKey, baseUrl, timeout);
 
     this.agents = {
       browserUse: new BrowserUseService(apiKey, baseUrl, timeout),
