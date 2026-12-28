@@ -28,10 +28,41 @@ export interface Coordinate {
   y: number;
 }
 
+/** Human-like pointer movement for one mouse action. */
+export interface SmoothPointerOptions {
+  /** Move the pointer along a curved path instead of jumping. Defaults to false. */
+  smooth?: boolean;
+  /**
+   * How long the smooth movement takes, 50 to 5000 ms (up to 10000 ms for a
+   * whole drag). By default it depends on the distance. Ignored without `smooth`.
+   */
+  durationMs?: number;
+}
+
+/** Options for pressing a mouse button. */
+export interface MouseDownOptions extends SmoothPointerOptions {
+  /** With `smooth`, and together with `y`: move here before pressing. */
+  x?: number;
+  y?: number;
+}
+
+/** Pacing for typed text. */
+export interface TypeTextOptions {
+  /** Type with uneven, human-like pauses. Defaults to false. */
+  smooth?: boolean;
+  /** A fixed pause after each character, 0 to 1000 ms. Ignored with `smooth`. */
+  delayMs?: number;
+  /**
+   * The chance per letter or digit, 0 to 0.10, of typing a neighbouring key and
+   * correcting it. Defaults to 0. Ignored without `smooth`.
+   */
+  typoChance?: number;
+}
+
 /**
  * Parameters for click action
  */
-export interface ClickActionParams {
+export interface ClickActionParams extends SmoothPointerOptions {
   action: ComputerAction.CLICK;
   x?: number;
   y?: number;
@@ -44,7 +75,7 @@ export interface ClickActionParams {
 /**
  * Parameters for drag action
  */
-export interface DragActionParams {
+export interface DragActionParams extends SmoothPointerOptions {
   action: ComputerAction.DRAG;
   path: Coordinate[];
   keys?: string[];
@@ -63,7 +94,7 @@ export interface PressKeysActionParams {
 /**
  * Parameters for move mouse action
  */
-export interface MoveMouseActionParams {
+export interface MoveMouseActionParams extends SmoothPointerOptions {
   action: ComputerAction.MOVE_MOUSE;
   x: number;
   y: number;
@@ -86,7 +117,7 @@ export interface CursorPositionActionParams {
 /**
  * Parameters for scroll action
  */
-export interface ScrollActionParams {
+export interface ScrollActionParams extends SmoothPointerOptions {
   action: ComputerAction.SCROLL;
   x: number;
   y: number;
@@ -97,12 +128,15 @@ export interface ScrollActionParams {
 }
 
 /** Parameters for scrolling without moving the desktop cursor. */
-export type ScrollAtCursorActionParams = Omit<ScrollActionParams, "x" | "y">;
+export type ScrollAtCursorActionParams = Omit<
+  ScrollActionParams,
+  "x" | "y" | keyof SmoothPointerOptions
+>;
 
 /**
  * Parameters for type text action
  */
-export interface TypeTextActionParams {
+export interface TypeTextActionParams extends TypeTextOptions {
   action: ComputerAction.TYPE_TEXT;
   text: string;
   returnScreenshot?: boolean;
@@ -121,7 +155,7 @@ export interface HoldKeyActionParams {
 /**
  * Parameters for mouse down action
  */
-export interface MouseDownActionParams {
+export interface MouseDownActionParams extends MouseDownOptions {
   action: ComputerAction.MOUSE_DOWN;
   button?: ComputerActionMouseButton;
   returnScreenshot?: boolean;
