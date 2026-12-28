@@ -30,6 +30,8 @@ export interface RuntimeSSEInit {
   /** Milliseconds without any bytes before the stream fails. Defaults to 60s. */
   idleTimeoutMs?: number;
   signal?: AbortSignal;
+  /** Called when the headers arrive, and for all data after them, pings included. */
+  onActivity?: () => void;
 }
 
 export interface RuntimeSSEStream {
@@ -226,7 +228,8 @@ export class RuntimeTransport {
       closed = true;
       this.closeResponse(response);
     };
-    const parsed = this.parseSSE(body, idleTimeoutMs, () => closed, close, init.signal);
+    init.onActivity?.(); // The headers arrived.
+    const parsed = this.parseSSE(body, idleTimeoutMs, () => closed, close, init);
     const failure = (error: unknown) => this.failure(error, path, { method, signal: init.signal }, response);
     const events = (async function* () {
       try { yield* parsed; } catch (error) { throw failure(error); }
@@ -239,7 +242,7 @@ export class RuntimeTransport {
     idleTimeoutMs: number,
     isClosed: () => boolean,
     close: () => void,
-    signal?: AbortSignal
+    { signal, onActivity }: RuntimeSSEInit
   ): AsyncGenerator<RuntimeSSEEvent> {
     if (!body) {
       return;
@@ -328,6 +331,7 @@ export class RuntimeTransport {
         if (next.done) {
           break;
         }
+        onActivity?.();
         buffer += decoder.write(Buffer.from(next.value));
 
         while (true) {

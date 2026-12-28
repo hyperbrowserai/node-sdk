@@ -16,6 +16,11 @@ export const STREAM_RESUME = {
   windowMs: 5 * 60 * 1000,
   firstDelayMs: 250,
   maxDelayMs: 5000,
+  /**
+   * A quiet command's stream carries only pings, every 15 seconds. Once a stream
+   * has worked for this long, a later break counts as a new one.
+   */
+  healthyMs: 10_000,
 };
 const RESUMABLE_STATUS_CODES = new Set([429, 502, 503, 504]);
 
@@ -37,14 +42,23 @@ const isResumable = (error: unknown): boolean => {
 export class StreamResume {
   private brokenSince: number | null = null;
   private attempts = 0;
+  private opened: number | null = null;
 
   progress(): void {
     this.brokenSince = null;
     this.attempts = 0;
   }
 
+  /** The stream delivered something, if only its headers or a ping. */
+  received(): void {
+    const now = performance.now();
+    this.opened ??= now;
+    if (now - this.opened >= STREAM_RESUME.healthyMs) this.progress();
+  }
+
   /** Milliseconds to wait before the next attempt, or null to give up. */
   delay(error: unknown): number | null {
+    this.opened = null;
     if (!isResumable(error)) return null;
     const now = performance.now();
     this.brokenSince ??= now;

@@ -452,8 +452,10 @@ describe("resuming a broken command stream", () => {
   test("gives up when the window is over", async () => {
     STREAM_RESUME.windowMs = 100;
     let posts = 0;
+    let gets = 0;
     const api = await setup((req, res) => {
-      if (req.method === "POST") {
+      if (req.method !== "POST") gets++;
+      else {
         posts++;
         open(res);
         res.end(started);
@@ -465,6 +467,108 @@ describe("resuming a broken command stream", () => {
     const handle = await api.processes.start("sleep 300");
     await expect(handle.wait({ timeoutSec: 5 })).rejects.toThrow(/handoff timed out/);
     expect(posts).toBe(1);
+    expect(gets).toBeGreaterThan(2);
+  });
+
+  const shortWindow = () =>
+    Object.assign(STREAM_RESUME, { maxDelayMs: 30, windowMs: 600, healthyMs: 250 });
+
+  test("gives a quiet stream that worked a new window", async () => {
+    shortWindow();
+    let gets = 0;
+    const api = await setup(async (req, res) => {
+      open(res);
+      if (req.method === "POST") return void res.end(started);
+      if (++gets > 4) send(res, "done", done(0)); // Well after the first window.
+      else
+        for (let i = 0; i < 4; i++) {
+          await delay(100);
+          res.write(": ping\n\n");
+        }
+      res.end();
+    });
+    const handle = await api.processes.start("sleep 300");
+    expect((await handle.wait({ timeoutSec: 5 })).exitCode).toBe(0);
+    expect(gets).toBe(5);
+  });
+
+  test("gives a new window after output", async () => {
+    shortWindow();
+    STREAM_RESUME.healthyMs = 60_000;
+    const api = await setup(async (req, res) => {
+      open(res);
+      if (req.method === "POST") return void res.end(started);
+      const seq = Number(new URL(req.url!, "http://x").searchParams.get("from_seq"));
+      await delay(200);
+      send(res, "output", chunk(seq, Buffer.from("x")));
+      if (seq === 6) send(res, "done", done(6));
+      res.end();
+    });
+    const handle = await api.processes.start("sleep 300");
+    expect((await handle.wait({ timeoutSec: 5 })).stdout).toBe("xxxxxx");
+  });
+
+  test.each([
+    ["nothing", ""],
+    ["a ping", ": ping\n\n"],
+    ["a keepalive", "event: keepalive\ndata: {}\n\n"],
+  ])("gives up on streams that only deliver %s", async (_, sent) => {
+    shortWindow();
+    let gets = 0;
+    const api = await setup((req, res) => {
+      open(res);
+      if (req.method !== "POST") gets++;
+      res.end(req.method === "POST" ? started : sent);
+    });
+    const handle = await api.processes.start("sleep 300");
+    await expect(handle.wait({ timeoutSec: 5 })).rejects.toMatchObject({
+      code: "incomplete_output",
+    });
+    expect(gets).toBeGreaterThan(2);
+  });
+
+  test.each(["disconnect", "abort"])("%s ends a request without headers", async (ending) => {
+    let arrived = () => {};
+    let ended = () => {};
+    const waiting = new Promise<void>((resolve) => (arrived = resolve));
+    const closed = new Promise<void>((resolve) => (ended = resolve));
+    const api = await setup((req, res) => {
+      if (req.method === "POST") {
+        open(res);
+        return void res.end(started);
+      }
+      res.once("close", ended);
+      arrived(); // And never answer.
+    }, 30_000);
+    const controller = new AbortController();
+    const handle = await api.processes.start("sleep 300", { signal: controller.signal });
+    await waiting;
+    if (ending === "disconnect") handle.disconnect();
+    else controller.abort();
+    await Promise.race([
+      closed,
+      delay(2000).then(() => Promise.reject(new Error("the request is still open"))),
+    ]);
+    await expect(handle.wait({ timeoutSec: 5 })).rejects.toMatchObject({
+      code: ending === "disconnect" ? "incomplete_output" : "request_aborted",
+    });
+  });
+
+  test("keeps the program alive between attempts only for a caller that waits", async () => {
+    STREAM_RESUME.firstDelayMs = STREAM_RESUME.maxDelayMs = 60_000;
+    const timers = () => process.getActiveResourcesInfo().filter((x) => x === "Timeout").length;
+    const api = await setup((_req, res) => {
+      open(res);
+      res.end(started);
+    });
+    const handle = await api.processes.start("sleep 300");
+    await delay(100);
+    const before = timers();
+    const result = handle.wait().catch((error: unknown) => error);
+    expect(timers()).toBe(before + 1);
+    handle.disconnect();
+    expect(await result).toMatchObject({ code: "incomplete_output" });
+    expect(timers()).toBe(before);
   });
 
   test.each(["disconnect", "abort"])("%s ends the wait between attempts", async (ending) => {

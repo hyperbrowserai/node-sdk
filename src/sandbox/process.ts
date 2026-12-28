@@ -338,6 +338,9 @@ export class SandboxProcessHandle {
   private output: ProcessOutput | null = null;
   private collector: Promise<void> | null = null;
   private closeStream: (() => void) | null = null;
+  /** Runs between two attempts. Keeps the program alive only while someone waits. */
+  private pauseTimer: NodeJS.Timeout | null = null;
+  private waiting = 0;
   private readonly changed = new ChangeSignal();
 
   /** What a process started with `secrets`, `vault` or `onePassword` received. */
@@ -361,12 +364,20 @@ export class SandboxProcessHandle {
   private async collect(first: RuntimeSSEStream, signal?: AbortSignal): Promise<void> {
     const output = this.output as ProcessOutput;
     const resume = new StreamResume();
+    // Ends a request that disconnect() or the caller finds waiting for headers.
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    signal?.addEventListener("abort", abort);
     let stream: RuntimeSSEStream | null = first;
     try {
       while (output.error === null) {
         let broken: unknown;
         try {
-          stream ??= await this.reopenStream(signal);
+          if (stream === null) {
+            if (signal?.aborted) throw requestAbortedError();
+            this.closeStream = abort;
+            stream = await this.reopenStream(resume, stop.signal);
+          }
           this.closeStream = stream.close;
           // disconnect() may have run while the stream was being opened.
           if (output.error === null) {
@@ -393,13 +404,14 @@ export class SandboxProcessHandle {
         await this.pause(delay, signal);
       }
     } finally {
+      signal?.removeEventListener("abort", abort);
       this.changed.notify();
     }
   }
 
-  private reopenStream(signal?: AbortSignal): Promise<RuntimeSSEStream> {
+  private reopenStream(resume: StreamResume, signal: AbortSignal): Promise<RuntimeSSEStream> {
     const { path, params } = (this.output as ProcessOutput).resumeRequest();
-    return this.transport.openSSE(path, params, { signal });
+    return this.transport.openSSE(path, params, { signal, onActivity: () => resume.received() });
   }
 
   /** Read until completion or until the stream breaks. Throws only for a broken stream. */
@@ -417,7 +429,7 @@ export class SandboxProcessHandle {
           output.error = output.streamFailure(error);
           return;
         }
-        resume.progress();
+        if (event.event === "output") resume.progress();
         this.changed.notify();
         if (output.result !== null) {
           return;
@@ -433,13 +445,27 @@ export class SandboxProcessHandle {
     return new Promise((resolve) => {
       const finish = () => {
         clearTimeout(timer);
+        this.pauseTimer = null;
         signal?.removeEventListener("abort", finish);
         resolve();
       };
       const timer = setTimeout(finish, ms);
+      this.pauseTimer = timer;
+      if (this.waiting === 0) timer.unref();
       signal?.addEventListener("abort", finish);
       this.closeStream = finish;
     });
+  }
+
+  private async nextChange(timeoutMs?: number): Promise<boolean> {
+    this.waiting += 1;
+    this.pauseTimer?.ref();
+    try {
+      return await this.changed.wait(timeoutMs);
+    } finally {
+      this.waiting -= 1;
+      if (this.waiting === 0) this.pauseTimer?.unref();
+    }
   }
 
   private collectedResult(): SandboxProcessResult {
@@ -503,7 +529,7 @@ export class SandboxProcessHandle {
       while (output.result === null && output.error === null) {
         const remaining = deadline === undefined ? undefined : deadline - Date.now();
         const ready =
-          remaining !== undefined && remaining <= 0 ? false : await this.changed.wait(remaining);
+          remaining !== undefined && remaining <= 0 ? false : await this.nextChange(remaining);
         if (!ready) {
           throw new HyperbrowserError("Timed out waiting for command output", {
             code: "wait_timeout",
@@ -680,7 +706,7 @@ export class SandboxProcessHandle {
         index += events.length;
         const done = output.result !== null || output.error !== null;
         if (events.length === 0 && !done) {
-          await this.changed.wait();
+          await this.nextChange();
           continue;
         }
         for (const event of events) {
