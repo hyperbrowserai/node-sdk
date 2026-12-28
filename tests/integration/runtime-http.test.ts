@@ -480,11 +480,12 @@ describe("resuming a broken command stream", () => {
       open(res);
       if (req.method === "POST") return void res.end(started);
       if (++gets > 4) send(res, "done", done(0)); // Well after the first window.
-      else
-        for (let i = 0; i < 4; i++) {
-          await delay(100);
-          res.write(": ping\n\n");
-        }
+      else {
+        // The time counts from the headers, as the first ping can take long.
+        res.flushHeaders();
+        await delay(400);
+        res.write(": ping\n\n");
+      }
       res.end();
     });
     const handle = await api.processes.start("sleep 300");
@@ -564,11 +565,49 @@ describe("resuming a broken command stream", () => {
     const handle = await api.processes.start("sleep 300");
     await delay(100);
     const before = timers();
+    await expect(handle.wait({ timeoutMs: 20 })).rejects.toMatchObject({ code: "wait_timeout" });
+    expect(timers()).toBe(before);
     const result = handle.wait().catch((error: unknown) => error);
     expect(timers()).toBe(before + 1);
     handle.disconnect();
     expect(await result).toMatchObject({ code: "incomplete_output" });
     expect(timers()).toBe(before);
+  });
+
+  test("keeps the program alive for a caller that waited before the break", async () => {
+    STREAM_RESUME.firstDelayMs = STREAM_RESUME.maxDelayMs = 60_000;
+    const timers = () => process.getActiveResourcesInfo().filter((x) => x === "Timeout").length;
+    let end = () => {};
+    const api = await setup((_req, res) => {
+      open(res);
+      res.write(started);
+      end = () => void res.end();
+    });
+    const handle = await api.processes.start("sleep 300");
+    const result = handle.wait().catch((error: unknown) => error);
+    end();
+    await delay(100);
+    const paused = timers();
+    handle.disconnect();
+    await result;
+    expect(timers()).toBe(paused - 1);
+  });
+
+  test.each(["clean", "broken"])("a %s end before the start event is not retryable", async (end) => {
+    let requests = 0;
+    const api = await setup((_req, res) => {
+      requests++;
+      open(res);
+      res.write('event: started\ndata: {"id":"p"}\n');
+      if (end === "clean") res.end();
+      else setTimeout(() => res.destroy(), 20);
+    });
+    await expect(api.processes.start("sleep 300")).rejects.toMatchObject({
+      code: "incomplete_output",
+      retryable: false,
+      message: expect.stringContaining("may have started"),
+    });
+    expect(requests).toBe(1);
   });
 
   test.each(["disconnect", "abort"])("%s ends the wait between attempts", async (ending) => {

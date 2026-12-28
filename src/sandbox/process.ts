@@ -285,6 +285,16 @@ const waitTimeoutError = (): HyperbrowserError =>
     retryable: false,
   });
 
+/** The command may be running, so a caller must not take this for a safe retry. */
+const missingStartEvent = (cause?: unknown): unknown =>
+  cause instanceof HyperbrowserError && cause.code === "request_aborted"
+    ? cause
+    : new HyperbrowserError(
+        "The command stream ended before its start event. The command may have started; " +
+          "do not retry it automatically.",
+        { code: "incomplete_output", service: "runtime", retryable: false, cause }
+      );
+
 const requestAbortedError = (): HyperbrowserError =>
   new HyperbrowserError("Request canceled", {
     code: "request_aborted",
@@ -792,8 +802,11 @@ export class SandboxProcessesApi {
     });
     let handle: SandboxProcessHandle;
     try {
-      const started = await stream.events.next();
-      if (started.done || started.value.event !== "started") {
+      const started = await stream.events.next().catch((error: unknown) => {
+        throw missingStartEvent(error);
+      });
+      if (started.done) throw missingStartEvent();
+      if (started.value.event !== "started") {
         throw new HyperbrowserError("Expected process start event", {
           service: "runtime",
           retryable: false,
