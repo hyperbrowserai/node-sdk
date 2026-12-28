@@ -406,10 +406,10 @@ describe("resuming a broken command stream", () => {
   });
 
   test.each([
-    [410, { error: "gone", code: "replay_window_expired" }, { code: "incomplete_output" }],
-    [410, { error: "sandbox session ended" }, { statusCode: 410 }],
-    [404, { error: "Process not found" }, { statusCode: 404 }],
-  ])("a permanent %s ends it", async (status, body, expected) => {
+    [410, { error: "gone", code: "replay_window_expired" }, /no longer has/],
+    [410, { error: "sandbox session ended" }, /session ended/],
+    [404, { error: "session not found", code: "not_found" }, /not found/],
+  ])("a permanent %s ends it", async (status, body, reason) => {
     let requests = 0;
     const api = await setup((req, res) => {
       requests++;
@@ -422,7 +422,9 @@ describe("resuming a broken command stream", () => {
       res.end(JSON.stringify(body));
     });
     const handle = await api.processes.start("sleep 300");
-    await expect(handle.wait({ timeoutSec: 5 })).rejects.toMatchObject(expected);
+    const error = await handle.wait({ timeoutSec: 5 }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "incomplete_output", retryable: false, cause: { statusCode: status } });
+    expect((error as Error).message).toMatch(reason);
     expect(requests).toBe(2);
   });
 

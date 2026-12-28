@@ -100,6 +100,7 @@ export class ProcessOutput {
   size = 0;
   seq = 0;
   private resumed = false;
+  private lastFailure: HyperbrowserError | null = null;
   readonly events: SandboxProcessOutputEvent[] = [];
   result: SandboxProcessResult | null = null;
   error: HyperbrowserError | null = null;
@@ -118,14 +119,17 @@ export class ProcessOutput {
   failure(
     message: string,
     code = "incomplete_output",
-    details: Record<string, number> = {}
+    details: Record<string, number> = {},
+    cause?: unknown
   ): HyperbrowserError {
-    return new HyperbrowserError(message, {
+    this.lastFailure = new HyperbrowserError(message, {
       code,
       service: "runtime",
       retryable: false,
       details: { process_id: this.processId, last_seq: this.seq, ...details },
+      cause,
     });
+    return this.lastFailure;
   }
 
   /** Where to read the output that has not arrived yet. */
@@ -139,16 +143,17 @@ export class ProcessOutput {
 
   /** The error to report once the stream cannot be resumed. */
   streamFailure(error: unknown): HyperbrowserError {
-    if (error instanceof HyperbrowserError) {
-      if (error.code === "replay_window_expired") {
-        return this.failure(
-          "Command output stream was interrupted, and the sandbox no longer has the missing output"
-        );
-      }
-      return error;
+    const known = error instanceof HyperbrowserError ? error : null;
+    // Either the output itself is wrong, not the stream, or the caller canceled.
+    if (known !== null && (known === this.lastFailure || known.code === "request_aborted")) {
+      return known;
     }
-    const reason = error instanceof Error ? error.message : String(error);
-    return this.failure(`Command output stream was interrupted: ${reason}`);
+    let reason = error instanceof Error ? error.message : String(error);
+    reason = reason.replace(/^\[Hyperbrowser\]: /, "");
+    if (known?.code === "replay_window_expired") {
+      reason = "the sandbox no longer has the missing output";
+    }
+    return this.failure(`Command output stream was interrupted: ${reason}`, undefined, {}, error);
   }
 
   consume(event: RuntimeSSEEvent): void {
