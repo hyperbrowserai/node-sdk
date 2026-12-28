@@ -371,7 +371,11 @@ describe("resuming a broken command stream", () => {
     id: "p", status: "exited", exit_code: 0, started_at: 1, completed_at: 2, last_seq: seq,
   });
 
-  test("continues after the last output, across errors and repeated breaks", async () => {
+  test.each([
+    ["dropped", ""],
+    ["cut in an event", 'event: output\ndata: {"seq": 2, "str'],
+    ["cut after a line", "event: output\n"],
+  ])("continues after the last output, across errors and repeated breaks (%s)", async (_, partial) => {
     // The second chunk ends a euro sign that the first one starts.
     const chunks = [Buffer.from([0x61, 0xe2]), Buffer.from([0x82, 0xac, 0x62]), Buffer.from("c")];
     const statuses = [503, 502];
@@ -382,7 +386,8 @@ describe("resuming a broken command stream", () => {
         open(res);
         res.write(started);
         send(res, "output", chunk(1, chunks[0]));
-        setTimeout(() => res.destroy(), 20);
+        if (partial) res.end(partial); // A clean end in the middle of the next event.
+        else setTimeout(() => res.destroy(), 20);
         return;
       }
       const status = statuses.shift();

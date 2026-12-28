@@ -350,12 +350,8 @@ export class RuntimeTransport {
         }
       }
 
-      buffer += decoder.end();
-      if (buffer) readLine(buffer);
-      const trailing = flushEvent();
-      if (trailing) {
-        yield trailing;
-      }
+      // An event without its closing blank line was cut off. Drop it, as the
+      // SSE specification says, so that a resumed stream repeats it.
     } finally {
       close();
     }
