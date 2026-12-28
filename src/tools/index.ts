@@ -7,6 +7,7 @@ import {
   OPENAI_CUA_TOOL_OPENAI,
   CLAUDE_COMPUTER_USE_TOOL_OPENAI,
   FILL_CREDENTIAL_TOOL_OPENAI,
+  PLAYWRIGHT_EXECUTE_TOOL_OPENAI,
 } from "./openai";
 import {
   SCRAPE_TOOL_ANTHROPIC,
@@ -17,6 +18,7 @@ import {
   CLAUDE_COMPUTER_USE_TOOL_ANTHROPIC,
   OPENAI_CUA_TOOL_ANTHROPIC,
   FILL_CREDENTIAL_TOOL_ANTHROPIC,
+  PLAYWRIGHT_EXECUTE_TOOL_ANTHROPIC,
 } from "./anthropic";
 import { FILL_CREDENTIAL_TOOL_GEMINI } from "./gemini";
 import { HyperbrowserClient, HyperbrowserError } from "../client";
@@ -35,6 +37,27 @@ export { FILL_CREDENTIAL_DESCRIPTION, FILL_CREDENTIAL_SCHEMA } from "./schema";
 export { FILL_CREDENTIAL_TOOL_OPENAI } from "./openai";
 export { FILL_CREDENTIAL_TOOL_ANTHROPIC } from "./anthropic";
 export * from "./gemini";
+
+/** An API or validation error as JSON text, so the model can react to it. */
+const errorText = (error: HyperbrowserError): string =>
+  JSON.stringify({
+    error: {
+      code: error.code ?? null,
+      message: error.message.replace(/^\[Hyperbrowser\]: /, ""),
+      retryable: error.retryable,
+      // details is the error body; the model gets the server's own details.
+      details: isPlainObject(error.details) ? (error.details.details ?? null) : null,
+    },
+  });
+
+/** What the model passes to `playwright_execute`. */
+export interface PlaywrightExecuteToolParams {
+  code: string;
+  target_id?: string | null;
+  /** The same, as results spell it. */
+  targetId?: string | null;
+  timeout_seconds?: number | null;
+}
 
 /** What the model passes to `fill_credential`. Unused options are null. */
 export interface CredentialFillToolParams {
@@ -93,10 +116,7 @@ export class WebsiteExtractTool {
   static openaiToolDefinition = EXTRACT_TOOL_OPENAI;
   static anthropicToolDefinition = EXTRACT_TOOL_ANTHROPIC;
 
-  static async runnable(
-    hb: HyperbrowserClient,
-    params: WebsiteExtractToolParams
-  ): Promise<string> {
+  static async runnable(hb: HyperbrowserClient, params: WebsiteExtractToolParams): Promise<string> {
     const requestParams: StartExtractJobParams =
       typeof params.schema === "string"
         ? { ...params, schema: params.schema ? JSON.parse(params.schema) : undefined }
@@ -191,15 +211,42 @@ export class CredentialFillTool {
       if (!(error instanceof HyperbrowserError)) {
         throw error;
       }
-      return JSON.stringify({
-        error: {
-          code: error.code ?? null,
-          message: error.message.replace(/^\[Hyperbrowser\]: /, ""),
-          retryable: error.retryable,
-          // details is the error body; the model gets the server's own details.
-          details: isPlainObject(error.details) ? (error.details.details ?? null) : null,
-        },
-      });
+      return errorText(error);
+    }
+  }
+}
+
+/** Lets a model run Playwright code in a browser session. Not generally available yet. */
+export class PlaywrightExecuteTool {
+  static openaiToolDefinition = PLAYWRIGHT_EXECUTE_TOOL_OPENAI;
+  static anthropicToolDefinition = PLAYWRIGHT_EXECUTE_TOOL_ANTHROPIC;
+
+  /**
+   * Run a `playwright_execute` call in `sessionId` and return the result as
+   * JSON text for the model. API errors come back as
+   * `{"error": {"code", "message", "retryable", "details"}}`.
+   */
+  static async runnable(
+    hb: HyperbrowserClient,
+    sessionId: string,
+    params: PlaywrightExecuteToolParams
+  ): Promise<string> {
+    try {
+      // Only what the tool offers.
+      const { code, timeout_seconds: timeoutSeconds } = params;
+      const targetId = params.target_id ?? params.targetId;
+      return JSON.stringify(
+        await hb.sessions.playwright.execute(sessionId, {
+          code,
+          ...(targetId == null ? {} : { targetId }),
+          ...(timeoutSeconds == null ? {} : { timeoutSeconds }),
+        })
+      );
+    } catch (error) {
+      if (!(error instanceof HyperbrowserError)) {
+        throw error;
+      }
+      return errorText(error);
     }
   }
 }

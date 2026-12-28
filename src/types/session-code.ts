@@ -1,0 +1,47 @@
+export interface PlaywrightExecuteParams {
+  /**
+   * JavaScript or TypeScript run as the body of an async function. `page`,
+   * `context` and `browser` are Playwright objects for the session's browser.
+   * What it returns becomes `result`. Calls run one after another.
+   */
+  code: string;
+  /**
+   * Tab to run in, by its `targetId`. Default: the one in front. Needed when
+   * several tabs are open and it is not certain which one that is, which is an
+   * error that lists them. While your own Playwright is connected and several
+   * tabs are open, that is every call.
+   */
+  targetId?: string;
+  /** Seconds the code may run: 1–120, default 60. */
+  timeoutSeconds?: number;
+}
+
+/** What the code threw, or why it was stopped. */
+export interface SessionCodeError {
+  name: string;
+  message: string;
+  stack?: string;
+}
+
+export interface PlaywrightExecuteTab {
+  targetId: string;
+  /** The tab's URL when the code ended, or empty if it could not be read. */
+  url: string;
+  /** Whether this call opened the tab. */
+  created: boolean;
+}
+
+export interface PlaywrightExecuteResponse<T = unknown> {
+  /** False when the code threw or ran out of time. That does not reject. */
+  success: boolean;
+  /** Whether the code started. If not, nothing happened and a retry is safe. */
+  ran: boolean;
+  result?: T;
+  stdout: string;
+  stderr: string;
+  error: SessionCodeError | null;
+  tab?: PlaywrightExecuteTab;
+  durationMs: number;
+  /** Whether output or the result was cut to the size limit. */
+  truncated: boolean;
+}
