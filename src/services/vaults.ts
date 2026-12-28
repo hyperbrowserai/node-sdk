@@ -11,6 +11,7 @@ import {
   WrappedVault,
 } from "../types/vault";
 import { BaseService } from "./base";
+import { CollectionLinksService } from "./collection-links";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Teams hold at most 100 vaults, so this covers every exact-name match. */
@@ -33,6 +34,19 @@ const vaultPath = (id: string): string => `/vaults/${encodeURIComponent(id)}`;
  * argument is tried as an ID first and then as a name.
  */
 export class VaultsService extends BaseService {
+  /** Hosted links where your user types a login into a vault. */
+  public readonly collectionLinks: CollectionLinksService;
+
+  constructor(apiKey: string, baseUrl: string, timeout?: number) {
+    super(apiKey, baseUrl, timeout);
+    this.collectionLinks = new CollectionLinksService(
+      apiKey,
+      baseUrl,
+      timeout,
+      async (vault) => (await this.resolve(vault)).id
+    );
+  }
+
   async list(params: VaultListParams = {}): Promise<VaultListResponse> {
     const { page, limit, search } = params;
     const response = await this.request<VaultListResponse>("/vaults", undefined, {
@@ -65,7 +79,10 @@ export class VaultsService extends BaseService {
     });
   }
 
-  /** Delete a vault. The secrets its entries name are kept. */
+  /**
+   * Delete a vault. The secrets its entries name are kept, except values
+   * collected from your user: those are deleted too.
+   */
   async delete(vault: string): Promise<VaultDeleteResult> {
     const { id } = await this.resolve(vault);
     return await this.request<VaultDeleteResult>(vaultPath(id), { method: "DELETE" });
