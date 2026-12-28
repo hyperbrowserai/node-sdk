@@ -1,11 +1,59 @@
 /** Collection and validation of the receiver's command event stream. */
 
+import { performance } from "perf_hooks";
 import { StringDecoder } from "string_decoder";
 import { HyperbrowserError } from "../error";
 import { SandboxProcessOutputEvent, SandboxProcessResult } from "../types/sandbox";
-import { RuntimeSSEEvent } from "./base";
+import { RuntimeParams, RuntimeSSEEvent } from "./base";
 
 export const DEFAULT_MAX_PROCESS_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+/**
+ * How long to keep trying to resume a broken output stream. A sandbox that
+ * moves to another machine can be away for a few minutes.
+ */
+export const STREAM_RESUME = {
+  windowMs: 5 * 60 * 1000,
+  firstDelayMs: 250,
+  maxDelayMs: 5000,
+};
+const RESUMABLE_STATUS_CODES = new Set([429, 502, 503, 504]);
+
+/** Whether an error of the stream itself, not of its contents, may pass. */
+const isResumable = (error: unknown): boolean => {
+  if (!(error instanceof HyperbrowserError)) return true;
+  if (error.code === "request_aborted") return false;
+  const status = error.statusCode;
+  // A stream that breaks while being read keeps its successful status.
+  return (
+    status === undefined || (status >= 200 && status < 300) || RESUMABLE_STATUS_CODES.has(status)
+  );
+};
+
+/**
+ * Decides whether and when to reopen a command's output stream. Reopening only
+ * reads: it never starts the command again.
+ */
+export class StreamResume {
+  private brokenSince: number | null = null;
+  private attempts = 0;
+
+  progress(): void {
+    this.brokenSince = null;
+    this.attempts = 0;
+  }
+
+  /** Milliseconds to wait before the next attempt, or null to give up. */
+  delay(error: unknown): number | null {
+    if (!isResumable(error)) return null;
+    const now = performance.now();
+    this.brokenSince ??= now;
+    if (now - this.brokenSince >= STREAM_RESUME.windowMs) return null;
+    const delay = STREAM_RESUME.firstDelayMs * 2 ** Math.min(this.attempts, 10);
+    this.attempts += 1;
+    return Math.min(delay, STREAM_RESUME.maxDelayMs);
+  }
+}
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -51,6 +99,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export class ProcessOutput {
   size = 0;
   seq = 0;
+  private resumed = false;
   readonly events: SandboxProcessOutputEvent[] = [];
   result: SandboxProcessResult | null = null;
   error: HyperbrowserError | null = null;
@@ -79,6 +128,29 @@ export class ProcessOutput {
     });
   }
 
+  /** Where to read the output that has not arrived yet. */
+  resumeRequest(): { path: string; params: RuntimeParams } {
+    this.resumed = true;
+    return {
+      path: `/sandbox/processes/${this.processId}/stream`,
+      params: { from_seq: this.seq + 1, encoding: "base64" },
+    };
+  }
+
+  /** The error to report once the stream cannot be resumed. */
+  streamFailure(error: unknown): HyperbrowserError {
+    if (error instanceof HyperbrowserError) {
+      if (error.code === "replay_window_expired") {
+        return this.failure(
+          "Command output stream was interrupted, and the sandbox no longer has the missing output"
+        );
+      }
+      return error;
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    return this.failure(`Command output stream was interrupted: ${reason}`);
+  }
+
   consume(event: RuntimeSSEEvent): void {
     if (event.event === "output") {
       this.consumeOutput(event.data);
@@ -104,6 +176,11 @@ export class ProcessOutput {
         throw this.failure("Command output contains invalid base64 data");
       }
       return Buffer.from(text, "base64");
+    }
+    if (this.resumed && (data.data.startsWith("\ufffd") || data.data.endsWith("\ufffd"))) {
+      // Older sandboxes replay each chunk as text, which loses a character that
+      // was split between two chunks.
+      throw this.failure("Command output could not be resumed exactly");
     }
     return Buffer.from(data.data, "utf8");
   }

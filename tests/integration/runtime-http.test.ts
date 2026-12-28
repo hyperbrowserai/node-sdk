@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, test } from "vitest";
+import type { ServerResponse } from "http";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { RuntimeTransport } from "../../src/sandbox/base";
 import { SandboxProcessesApi } from "../../src/sandbox/process";
+import { STREAM_RESUME } from "../../src/sandbox/process-output";
 import { SandboxFilesApi } from "../../src/sandbox/files";
 import { BaseService } from "../../src/services/base";
 import { delay, localHTTP } from "../helpers/local-http";
@@ -346,4 +348,134 @@ test("canceling an upload releases its producer and socket without replay", asyn
   await expect.poll(() => released, { timeout: 1000 }).toBe(true);
   await expect.poll(() => api.sockets.size, { timeout: 1000 }).toBe(0);
   expect(requests).toBe(1);
+});
+
+describe("resuming a broken command stream", () => {
+  const defaults = { ...STREAM_RESUME };
+  beforeEach(() => void (STREAM_RESUME.firstDelayMs = 5));
+  afterEach(() => void Object.assign(STREAM_RESUME, defaults));
+
+  const send = (res: ServerResponse, event: string, data: unknown) =>
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const open = (res: ServerResponse) =>
+    res.writeHead(200, { "content-type": "text/event-stream" });
+  const chunk = (seq: number, data: Buffer, encoded = true) => ({
+    seq,
+    stream: "stdout",
+    timestamp: seq,
+    ...(encoded
+      ? { data: data.toString("base64"), encoding: "base64" }
+      : { data: data.toString("utf8") }), // What older sandboxes replay.
+  });
+  const done = (seq: number) => ({
+    id: "p", status: "exited", exit_code: 0, started_at: 1, completed_at: 2, last_seq: seq,
+  });
+
+  test("continues after the last output, across errors and repeated breaks", async () => {
+    // The second chunk ends a euro sign that the first one starts.
+    const chunks = [Buffer.from([0x61, 0xe2]), Buffer.from([0x82, 0xac, 0x62]), Buffer.from("c")];
+    const statuses = [503, 502];
+    const requests: string[] = [];
+    const api = await setup((req, res) => {
+      requests.push(`${req.method} ${req.url}`);
+      if (req.method === "POST") {
+        open(res);
+        res.write(started);
+        send(res, "output", chunk(1, chunks[0]));
+        setTimeout(() => res.destroy(), 20);
+        return;
+      }
+      const status = statuses.shift();
+      if (status) {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end('{"error":"sandbox handoff timed out"}');
+        return;
+      }
+      const seq = Number(new URL(req.url!, "http://x").searchParams.get("from_seq"));
+      open(res);
+      send(res, "output", chunk(seq, chunks[seq - 1]));
+      if (seq === 3) send(res, "done", done(3));
+      res.end();
+    });
+    const handle = await api.processes.start("sleep 300");
+    expect(await handle.wait({ timeoutSec: 5 })).toMatchObject({ stdout: "a€bc", exitCode: 0 });
+    const replay = (seq: number) => `GET /sandbox/processes/p/stream?from_seq=${seq}&encoding=base64`;
+    expect(requests).toEqual([
+      "POST /sandbox/processes", replay(2), replay(2), replay(2), replay(3),
+    ]);
+  });
+
+  test.each([
+    [410, { error: "gone", code: "replay_window_expired" }, { code: "incomplete_output" }],
+    [410, { error: "sandbox session ended" }, { statusCode: 410 }],
+    [404, { error: "Process not found" }, { statusCode: 404 }],
+  ])("a permanent %s ends it", async (status, body, expected) => {
+    let requests = 0;
+    const api = await setup((req, res) => {
+      requests++;
+      if (req.method === "POST") {
+        open(res);
+        res.end(started);
+        return;
+      }
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    });
+    const handle = await api.processes.start("sleep 300");
+    await expect(handle.wait({ timeoutSec: 5 })).rejects.toMatchObject(expected);
+    expect(requests).toBe(2);
+  });
+
+  test("a text replay never returns a damaged character", async () => {
+    const api = await setup((req, res) => {
+      open(res);
+      if (req.method === "POST") {
+        res.write(started);
+        send(res, "output", chunk(1, Buffer.from([0xe2])));
+      } else {
+        send(res, "output", chunk(2, Buffer.from([0x82, 0xac]), false));
+        send(res, "done", done(2));
+      }
+      res.end();
+    });
+    const handle = await api.processes.start("sleep 300");
+    await expect(handle.wait({ timeoutSec: 5 })).rejects.toThrow(/resumed exactly/);
+  });
+
+  test("gives up when the window is over", async () => {
+    STREAM_RESUME.windowMs = 100;
+    let posts = 0;
+    const api = await setup((req, res) => {
+      if (req.method === "POST") {
+        posts++;
+        open(res);
+        res.end(started);
+        return;
+      }
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end('{"error":"sandbox handoff timed out"}');
+    });
+    const handle = await api.processes.start("sleep 300");
+    await expect(handle.wait({ timeoutSec: 5 })).rejects.toThrow(/handoff timed out/);
+    expect(posts).toBe(1);
+  });
+
+  test.each(["disconnect", "abort"])("%s ends the wait between attempts", async (ending) => {
+    STREAM_RESUME.firstDelayMs = STREAM_RESUME.maxDelayMs = 60_000;
+    let requests = 0;
+    const api = await setup((_req, res) => {
+      requests++;
+      open(res);
+      res.end(started);
+    });
+    const controller = new AbortController();
+    const handle = await api.processes.start("sleep 300", { signal: controller.signal });
+    await delay(50);
+    if (ending === "disconnect") handle.disconnect();
+    else controller.abort();
+    await expect(handle.wait({ timeoutSec: 5 })).rejects.toMatchObject({
+      code: ending === "disconnect" ? "incomplete_output" : "request_aborted",
+    });
+    expect(requests).toBe(1);
+  });
 });

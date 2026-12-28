@@ -18,7 +18,7 @@ export interface RuntimeSSEEvent {
   id?: string;
 }
 
-type RuntimeParams = Record<string, string | number | boolean | undefined>;
+export type RuntimeParams = Record<string, string | number | boolean | undefined>;
 
 // The receiver sends process SSE keepalives every 15 seconds.
 export const PROCESS_STREAM_IDLE_TIMEOUT_MS = 60_000;

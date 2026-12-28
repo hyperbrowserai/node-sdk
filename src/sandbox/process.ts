@@ -6,6 +6,7 @@ import {
   normalizeProcessResult,
   ProcessOutput,
   RawProcessResult,
+  StreamResume,
   validateOutputLimit,
 } from "./process-output";
 import {
@@ -352,44 +353,93 @@ export class SandboxProcessHandle {
   }
 
   /** @internal Collect output from the start-stream that created this process. */
-  attachCollector(stream: RuntimeSSEStream, maxOutputBytes: number): void {
+  attachCollector(stream: RuntimeSSEStream, maxOutputBytes: number, signal?: AbortSignal): void {
     this.output = new ProcessOutput(this.id, maxOutputBytes);
-    this.closeStream = stream.close;
-    this.collector = this.collect(stream.events);
+    this.collector = this.collect(stream, signal);
   }
 
-  private async collect(events: AsyncGenerator<RuntimeSSEEvent>): Promise<void> {
+  private async collect(first: RuntimeSSEStream, signal?: AbortSignal): Promise<void> {
     const output = this.output as ProcessOutput;
+    const resume = new StreamResume();
+    let stream: RuntimeSSEStream | null = first;
     try {
-      for await (const event of events) {
+      while (output.error === null) {
+        let broken: unknown;
+        try {
+          stream ??= await this.reopenStream(signal);
+          this.closeStream = stream.close;
+          // disconnect() may have run while the stream was being opened.
+          if (output.error === null) {
+            await this.readStream(stream, resume);
+          }
+          if (output.result !== null || output.error !== null) {
+            return;
+          }
+          broken = new Error("the stream ended before its completion event");
+        } catch (error) {
+          broken = error;
+        } finally {
+          stream?.close();
+          stream = null;
+        }
         if (output.error !== null) {
           return;
         }
-        output.consume(event);
+        const delay = resume.delay(broken);
+        if (delay === null || signal?.aborted) {
+          output.error = output.streamFailure(broken);
+          return;
+        }
+        await this.pause(delay, signal);
+      }
+    } finally {
+      this.changed.notify();
+    }
+  }
+
+  private reopenStream(signal?: AbortSignal): Promise<RuntimeSSEStream> {
+    const { path, params } = (this.output as ProcessOutput).resumeRequest();
+    return this.transport.openSSE(path, params, { signal });
+  }
+
+  /** Read until completion or until the stream breaks. Throws only for a broken stream. */
+  private async readStream(stream: RuntimeSSEStream, resume: StreamResume): Promise<void> {
+    const output = this.output as ProcessOutput;
+    try {
+      for await (const event of stream.events) {
+        if (output.error !== null) {
+          return;
+        }
+        try {
+          output.consume(event);
+        } catch (error) {
+          // The contents are wrong, which reading again would not change.
+          output.error = output.streamFailure(error);
+          return;
+        }
+        resume.progress();
         this.changed.notify();
         if (output.result !== null) {
           return;
         }
       }
-      output.error = output.failure("Command stream ended before its completion event");
-    } catch (error) {
-      if (output.error === null) {
-        output.error =
-          error instanceof HyperbrowserError
-            ? error
-            : output.failure(error instanceof Error ? error.message : String(error));
-      }
     } finally {
-      try {
-        await events.return(undefined);
-      } catch (error) {
-        if (output.result === null && output.error === null) {
-          output.error = output.failure(error instanceof Error ? error.message : String(error));
-        }
-      }
-      this.closeStream?.();
-      this.changed.notify();
+      await stream.events.return(undefined).catch(() => undefined);
     }
+  }
+
+  /** Wait between attempts. disconnect() and the caller's signal end it early. */
+  private pause(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      signal?.addEventListener("abort", finish);
+      this.closeStream = finish;
+    });
   }
 
   private collectedResult(): SandboxProcessResult {
@@ -732,7 +782,7 @@ export class SandboxProcessesApi {
       await stream.events.return(undefined).catch(() => undefined);
       throw error;
     }
-    handle.attachCollector(stream, maxOutputBytes);
+    handle.attachCollector(stream, maxOutputBytes, params.signal);
     return handle;
   }
 
