@@ -1,4 +1,5 @@
 import { performance } from "perf_hooks";
+import { setTimeout as pause } from "timers/promises";
 import { HyperbrowserError, ResponseDecodingError } from "../error";
 import { RuntimeSSEEvent, RuntimeSSEStream, RuntimeTransport } from "./base";
 import {
@@ -6,6 +7,8 @@ import {
   normalizeProcessResult,
   ProcessOutput,
   RawProcessResult,
+  StreamEnded,
+  StreamResume,
   validateOutputLimit,
 } from "./process-output";
 import {
@@ -284,6 +287,16 @@ const waitTimeoutError = (): HyperbrowserError =>
     retryable: false,
   });
 
+/** The command may be running, so a caller must not take this for a safe retry. */
+const missingStartEvent = (cause?: unknown): unknown =>
+  cause instanceof HyperbrowserError && cause.code === "request_aborted"
+    ? cause
+    : new HyperbrowserError(
+        "The command stream ended before its start event. The command may have started; " +
+          "do not retry it automatically.",
+        { code: "incomplete_output", service: "runtime", retryable: false, cause }
+      );
+
 const requestAbortedError = (): HyperbrowserError =>
   new HyperbrowserError("Request canceled", {
     code: "request_aborted",
@@ -352,43 +365,97 @@ export class SandboxProcessHandle {
   }
 
   /** @internal Collect output from the start-stream that created this process. */
-  attachCollector(stream: RuntimeSSEStream, maxOutputBytes: number): void {
+  attachCollector(stream: RuntimeSSEStream, maxOutputBytes: number, signal?: AbortSignal): void {
     this.output = new ProcessOutput(this.id, maxOutputBytes);
-    this.closeStream = stream.close;
-    this.collector = this.collect(stream.events);
+    this.collector = this.collect(stream, signal);
   }
 
-  private async collect(events: AsyncGenerator<RuntimeSSEEvent>): Promise<void> {
+  private async collect(first: RuntimeSSEStream, signal?: AbortSignal): Promise<void> {
     const output = this.output as ProcessOutput;
+    const resume = new StreamResume();
+    // Lets disconnect() and the caller end a pause or a request that waits for headers.
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    signal?.addEventListener("abort", abort);
+    let stream: RuntimeSSEStream | null = first;
     try {
-      for await (const event of events) {
+      while (output.error === null) {
+        let broken: unknown;
+        try {
+          if (stream === null) {
+            if (signal?.aborted) throw requestAbortedError();
+            stream = await this.reopenStream(resume, stop.signal);
+          }
+          this.closeStream = stream.close;
+          // disconnect() may have run while the stream was being opened.
+          if (output.error === null) {
+            await this.readStream(stream, resume);
+          }
+          if (output.result !== null || output.error !== null) {
+            return;
+          }
+          broken = new StreamEnded("the stream ended before its completion event");
+        } catch (error) {
+          broken = error;
+        } finally {
+          stream?.close();
+          stream = null;
+          this.closeStream = abort;
+        }
         if (output.error !== null) {
           return;
         }
-        output.consume(event);
+        const delay = resume.delay(broken);
+        if (delay === null || signal?.aborted) {
+          output.error = output.streamFailure(broken);
+          return;
+        }
+        await pause(delay, undefined, { ref: false, signal: stop.signal }).catch(() => undefined);
+      }
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      this.changed.notify();
+    }
+  }
+
+  private reopenStream(resume: StreamResume, signal: AbortSignal): Promise<RuntimeSSEStream> {
+    const { path, params } = (this.output as ProcessOutput).resumeRequest();
+    return this.transport.openSSE(path, params, { signal, onActivity: () => resume.received() });
+  }
+
+  /** Read until completion or until the stream breaks. Throws only for a broken stream. */
+  private async readStream(stream: RuntimeSSEStream, resume: StreamResume): Promise<void> {
+    const output = this.output as ProcessOutput;
+    try {
+      for await (const event of stream.events) {
+        if (output.error !== null) {
+          return;
+        }
+        try {
+          output.consume(event);
+        } catch (error) {
+          // The contents are wrong, which reading again would not change.
+          output.error = output.streamFailure(error);
+          return;
+        }
+        if (event.event === "output") resume.progress();
         this.changed.notify();
         if (output.result !== null) {
           return;
         }
       }
-      output.error = output.failure("Command stream ended before its completion event");
-    } catch (error) {
-      if (output.error === null) {
-        output.error =
-          error instanceof HyperbrowserError
-            ? error
-            : output.failure(error instanceof Error ? error.message : String(error));
-      }
     } finally {
-      try {
-        await events.return(undefined);
-      } catch (error) {
-        if (output.result === null && output.error === null) {
-          output.error = output.failure(error instanceof Error ? error.message : String(error));
-        }
-      }
-      this.closeStream?.();
-      this.changed.notify();
+      await stream.events.return(undefined).catch(() => undefined);
+    }
+  }
+
+  /** Wait for the collector, which alone does not keep the program running between attempts. */
+  private async nextChange(timeoutMs?: number): Promise<boolean> {
+    const keepAlive = setInterval(() => undefined, 2 ** 30);
+    try {
+      return await this.changed.wait(timeoutMs);
+    } finally {
+      clearInterval(keepAlive);
     }
   }
 
@@ -453,7 +520,7 @@ export class SandboxProcessHandle {
       while (output.result === null && output.error === null) {
         const remaining = deadline === undefined ? undefined : deadline - Date.now();
         const ready =
-          remaining !== undefined && remaining <= 0 ? false : await this.changed.wait(remaining);
+          remaining !== undefined && remaining <= 0 ? false : await this.nextChange(remaining);
         if (!ready) {
           throw new HyperbrowserError("Timed out waiting for command output", {
             code: "wait_timeout",
@@ -630,7 +697,7 @@ export class SandboxProcessHandle {
         index += events.length;
         const done = output.result !== null || output.error !== null;
         if (events.length === 0 && !done) {
-          await this.changed.wait();
+          await this.nextChange();
           continue;
         }
         for (const event of events) {
@@ -716,8 +783,11 @@ export class SandboxProcessesApi {
     });
     let handle: SandboxProcessHandle;
     try {
-      const started = await stream.events.next();
-      if (started.done || started.value.event !== "started") {
+      const started = await stream.events.next().catch((error: unknown) => {
+        throw missingStartEvent(error);
+      });
+      if (started.done) throw missingStartEvent();
+      if (started.value.event !== "started") {
         throw new HyperbrowserError("Expected process start event", {
           service: "runtime",
           retryable: false,
@@ -732,7 +802,7 @@ export class SandboxProcessesApi {
       await stream.events.return(undefined).catch(() => undefined);
       throw error;
     }
-    handle.attachCollector(stream, maxOutputBytes);
+    handle.attachCollector(stream, maxOutputBytes, params.signal);
     return handle;
   }
 

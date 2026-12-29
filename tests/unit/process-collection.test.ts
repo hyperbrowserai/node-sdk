@@ -129,7 +129,6 @@ describe("sandbox process output collection", () => {
 
   test.each([
     [[output(2, Buffer.from("gap")), done(2)], 100, "incomplete_output"],
-    [[output(1, Buffer.from("no completion"))], 100, "incomplete_output"],
     [[output(1, Buffer.from("tail missing")), done(2)], 100, "incomplete_output"],
     [[done(0, { output_truncated: true })], 100, "incomplete_output"],
     [[output(1, Buffer.from("too much")), done(1)], 4, "output_limit_exceeded"],
@@ -176,12 +175,6 @@ describe("sandbox process output collection", () => {
     expect(transport.closed).toBe(true);
     await expect(handle.wait()).rejects.toThrow(/disconnected/);
     expect(transport.calls).toHaveLength(1);
-  });
-
-  test("a stream that ends before its completion event is incomplete", async () => {
-    const transport = new FakeTransport([output(1, Buffer.from("partial"))]);
-    const handle = await new SandboxProcessesApi(transport.asTransport()).start("test");
-    await expect(handle.wait()).rejects.toMatchObject({ code: "incomplete_output" });
   });
 
   test.each([0, -1, 1.5, NaN])("invalid collection limit %s is rejected before start", async (limit) => {

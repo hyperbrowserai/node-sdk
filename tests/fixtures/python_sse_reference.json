@@ -82,15 +82,7 @@
     "chunks": [
       "6576656e743a206f75747075740a646174613a207b2264617461223a226f6b227d"
     ],
-    "expected": [
-      {
-        "event": "output",
-        "data": {
-          "data": "ok"
-        },
-        "id": null
-      }
-    ]
+    "expected": []
   },
   {
     "name": "comments and unknown fields",
@@ -264,12 +256,6 @@
     "chunks": [
       "646174613a20e2"
     ],
-    "expected": [
-      {
-        "event": "message",
-        "data": "�",
-        "id": null
-      }
-    ]
+    "expected": []
   }
 ]
