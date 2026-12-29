@@ -823,11 +823,13 @@ export class SandboxesService extends BaseService {
     params: CreateSandboxParams,
     options: CreateSandboxOptions = {}
   ): Promise<SandboxHandle> {
+    const body = serializeCreateSandboxParams(params);
     const deadline = Date.now() + (options.maxWaitMs ?? DEFAULT_CREATE_WAIT_MS);
+    let detail: SandboxDetail | undefined;
     let timeout: number | undefined;
-    for (;;) {
+    while (!detail) {
       try {
-        return this.attach(await this.createDetail(params, timeout));
+        detail = await this.createDetail(body, timeout);
       } catch (error) {
         const pause = getWorkerWaitMs(error);
         if (pause === undefined || Date.now() + pause > deadline) throw error;
@@ -835,6 +837,7 @@ export class SandboxesService extends BaseService {
         timeout = Math.max(this.timeout, WAITED_CREATE_TIMEOUT_MS);
       }
     }
+    return this.attach(detail);
   }
 
   async startFromSnapshot(params: StartSandboxFromSnapshotParams): Promise<FirecrackerSandboxHandle> {
@@ -1688,8 +1691,10 @@ export class SandboxesService extends BaseService {
    * retried: the sandbox may exist and be running its startup command with
    * the secrets.
    */
-  private async createDetail(params: CreateSandboxParams, timeout?: number): Promise<SandboxDetail> {
-    const body = serializeCreateSandboxParams(params);
+  private async createDetail(
+    body: ReturnType<typeof serializeCreateSandboxParams>,
+    timeout?: number
+  ): Promise<SandboxDetail> {
     const withSecrets =
       body.secrets !== undefined || body.vault !== undefined || body.onePassword !== undefined;
     try {
