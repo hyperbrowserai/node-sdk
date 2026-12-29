@@ -8,6 +8,7 @@ import {
 import {
   getRetryDelayMs,
   isRetryableNetworkError,
+  parseRetryAfterMs,
   RETRYABLE_STATUS_CODES,
   retryDelay,
   shouldRetryGet,
@@ -176,6 +177,7 @@ export class BaseService {
           service: "control",
           details: errorDetails,
           cause: decodingCause,
+          retryAfterMs: parseRetryAfterMs(response.headers?.get("retry-after")),
           method: init?.method ?? "GET",
           path: errorRequestPath(path),
         });

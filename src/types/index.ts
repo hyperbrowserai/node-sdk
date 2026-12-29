@@ -238,6 +238,7 @@ export {
   GetOrBuildSandboxImageOptions,
   SandboxImageBuildListParams,
   SandboxImageBuildListResponse,
+  CreateSandboxOptions,
   CreateSandboxParams,
   SandboxMemorySnapshotParams,
   SandboxMemorySnapshotResult,

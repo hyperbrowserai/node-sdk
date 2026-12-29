@@ -40,6 +40,7 @@ import {
   BuildSandboxImageFromDockerfileOptions,
   CompleteSandboxImageBuildParams,
   CreateSandboxImageBuildParams,
+  CreateSandboxOptions,
   CreateSandboxParams,
   SandboxGpuType,
   StartSandboxFromSnapshotParams,
@@ -79,7 +80,12 @@ import {
   SandboxSnapshotSummary,
   SandboxUnexposeResult,
 } from "../types/sandbox";
-import { retryDelay } from "../retry";
+import {
+  DEFAULT_CREATE_WAIT_MS,
+  WAITED_CREATE_TIMEOUT_MS,
+  getWorkerWaitMs,
+  retryDelay,
+} from "../retry";
 import { optionalInteger, optionalNumber } from "./normalize";
 import { BaseService } from "./base";
 
@@ -797,12 +803,38 @@ export class SandboxesService extends BaseService {
     this.runtimeProxyOverride = runtimeProxyOverride;
   }
 
-  async create(params: CreateSandboxParams & { gpu?: undefined }): Promise<FirecrackerSandboxHandle>;
-  async create(params: CreateSandboxParams & { gpu: SandboxGpuType }): Promise<GpuSandboxHandle>;
-  async create(params: CreateSandboxParams): Promise<AnySandboxHandle>;
-  async create(params: CreateSandboxParams): Promise<SandboxHandle> {
-    const detail = await this.createDetail(params);
-    return this.attach(detail);
+  /**
+   * Creates a sandbox. While no Spot worker has room, this keeps trying for up to
+   * `maxWaitMs`, because a new worker takes about a minute to start.
+   */
+  async create(
+    params: CreateSandboxParams & { gpu?: undefined },
+    options?: CreateSandboxOptions
+  ): Promise<FirecrackerSandboxHandle>;
+  async create(
+    params: CreateSandboxParams & { gpu: SandboxGpuType },
+    options?: CreateSandboxOptions
+  ): Promise<GpuSandboxHandle>;
+  async create(
+    params: CreateSandboxParams,
+    options?: CreateSandboxOptions
+  ): Promise<AnySandboxHandle>;
+  async create(
+    params: CreateSandboxParams,
+    options: CreateSandboxOptions = {}
+  ): Promise<SandboxHandle> {
+    const deadline = Date.now() + (options.maxWaitMs ?? DEFAULT_CREATE_WAIT_MS);
+    let timeout: number | undefined;
+    for (;;) {
+      try {
+        return this.attach(await this.createDetail(params, timeout));
+      } catch (error) {
+        const pause = getWorkerWaitMs(error);
+        if (pause === undefined || Date.now() + pause > deadline) throw error;
+        await retryDelay(pause);
+        timeout = Math.max(this.timeout, WAITED_CREATE_TIMEOUT_MS);
+      }
+    }
   }
 
   async startFromSnapshot(params: StartSandboxFromSnapshotParams): Promise<FirecrackerSandboxHandle> {
@@ -1656,7 +1688,7 @@ export class SandboxesService extends BaseService {
    * retried: the sandbox may exist and be running its startup command with
    * the secrets.
    */
-  private async createDetail(params: CreateSandboxParams): Promise<SandboxDetail> {
+  private async createDetail(params: CreateSandboxParams, timeout?: number): Promise<SandboxDetail> {
     const body = serializeCreateSandboxParams(params);
     const withSecrets =
       body.secrets !== undefined || body.vault !== undefined || body.onePassword !== undefined;
@@ -1664,6 +1696,7 @@ export class SandboxesService extends BaseService {
       const detail = await this.request<WireSandboxDetail>("/sandbox", {
         method: "POST",
         body: JSON.stringify(body),
+        timeout,
       });
       if (withSecrets && (typeof detail?.id !== "string" || !detail.id.trim())) {
         throw new Error("The API accepted the create but returned no sandbox ID");

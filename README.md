@@ -858,6 +858,10 @@ if (pending.build) {
 }
 ```
 
+If no Spot worker has room, `create` keeps trying for up to three minutes, because
+a new worker takes about a minute to start. Pass `{ maxWaitMs }` as the second
+argument to change that, or `{ maxWaitMs: 0 }` to fail at once.
+
 Lower-level helpers are also available: `buildImageFromDockerfile()`,
 `buildImageFromDockerImage()`, `findReadyImage()`, `reuseDockerImage()`, plus the raw
 `createImageBuild()` / `completeImageBuild()` / `getImageBuild()` / `listImageBuilds()` /

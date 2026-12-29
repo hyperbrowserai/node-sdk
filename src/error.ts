@@ -22,6 +22,7 @@ export interface HyperbrowserErrorOptions {
   cause?: unknown;
   method?: string;
   path?: string;
+  retryAfterMs?: number;
 }
 
 export class HyperbrowserError extends Error {
@@ -34,6 +35,8 @@ export class HyperbrowserError extends Error {
   public readonly cause?: unknown;
   public readonly method?: string;
   public readonly path?: string;
+  /** How long the server asked to wait before the next attempt. */
+  public readonly retryAfterMs?: number;
 
   constructor(message: string, options: number | HyperbrowserErrorOptions = {}) {
     super(`[Hyperbrowser]: ${message}`);
@@ -50,6 +53,7 @@ export class HyperbrowserError extends Error {
     this.cause = normalized.cause;
     this.method = normalized.method;
     this.path = normalized.path;
+    this.retryAfterMs = normalized.retryAfterMs;
   }
 }
 

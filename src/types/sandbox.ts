@@ -972,6 +972,13 @@ export type SandboxFileWatchStreamEvent =
   | { type: "event"; event: SandboxFileWatchEvent }
   | { type: "done"; status: SandboxFileWatchStatus };
 
+export interface CreateSandboxOptions {
+  /**
+   * How long to keep trying while no Spot worker has room, in milliseconds.
+   * Defaults to three minutes. 0 fails at once.
+   */
+  maxWaitMs?: number;
+}
 export type StartSandboxFromSnapshotParams = Extract<CreateSandboxParams, { snapshotName: string }>;
 export interface SandboxRuntimeSession {
   sandboxId: string;
