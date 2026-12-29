@@ -1,8 +1,10 @@
 import type { ServerResponse } from "http";
+import { createServer, type AddressInfo, type Socket } from "net";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { HyperbrowserError } from "../../src/error";
 import { RuntimeTransport } from "../../src/sandbox/base";
 import { SandboxProcessesApi } from "../../src/sandbox/process";
-import { STREAM_RESUME } from "../../src/sandbox/process-output";
+import { STREAM_RESUME, StreamResume } from "../../src/sandbox/process-output";
 import { SandboxFilesApi } from "../../src/sandbox/files";
 import { BaseService } from "../../src/services/base";
 import { delay, localHTTP } from "../helpers/local-http";
@@ -447,6 +449,86 @@ describe("resuming a broken command stream", () => {
     });
     const handle = await api.processes.start("sleep 300");
     await expect(handle.wait({ timeoutSec: 5 })).rejects.toThrow(/resumed exactly/);
+  });
+
+  // Real errors, as they reach the collector. A null delay means not to try again.
+  test("resumes after every kind of broken connection", async () => {
+    let answer: (socket: Socket) => void = () => {};
+    const server = createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => answer(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "::1", resolve));
+    const url = `http://[::1]:${(server.address() as AddressInfo).port}`;
+    const read = async (baseUrl: string, idleTimeoutMs?: number) => {
+      const connection = { sandboxId: "s", token: "local", baseUrl };
+      const transport = new RuntimeTransport(async () => connection, 200);
+      try {
+        const stream = await transport.openSSE("/stream", undefined, { idleTimeoutMs });
+        for await (const _ of stream.events);
+      } catch (error) {
+        return error;
+      }
+      return new Error("nothing broke");
+    };
+    const head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+    const errors: Record<string, unknown> = {};
+    answer = (socket) => socket.destroy();
+    errors["closed before the headers"] = await read(url);
+    answer = () => {};
+    errors["no headers"] = await read(url);
+    answer = (socket) => socket.end(head + "3\r\n: x\r\n");
+    errors["closed in the body"] = await read(url);
+    answer = (socket) => {
+      socket.write(head + "3\r\n: x\r\n");
+      setTimeout(() => socket.resetAndDestroy(), 20);
+    };
+    errors["reset in the body"] = await read(url);
+    answer = (socket) => socket.write(head + "not a chunk\r\n");
+    errors["invalid chunk"] = await read(url);
+    answer = (socket) => socket.write(head);
+    errors["silent"] = await read(url, 50);
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      answer = () => {};
+    });
+    errors["refused"] = await read(url);
+    for (const [name, error] of Object.entries(errors))
+      expect(new StreamResume().delay(error), `${name}: ${error}`).not.toBeNull();
+  });
+
+  test.each([
+    ["a bug in the SDK", new TypeError("x is not a function")],
+    [
+      "a malformed control answer",
+      new HyperbrowserError("Failed to parse JSON response", {
+        statusCode: 200,
+        service: "control",
+        cause: new SyntaxError("Unexpected token"),
+      }),
+    ],
+    ["a refused control answer", new HyperbrowserError("no runtime", { service: "control" })],
+  ])("does not try again after %s", async (_, error) => {
+    let refresh = false;
+    const server = await localHTTP((_req, res) => {
+      refresh = true;
+      open(res);
+      res.end(started);
+    });
+    cleanup.push(server.close);
+    const connection = { sandboxId: "s", token: "local", baseUrl: server.url };
+    let asked = 0;
+    const transport = new RuntimeTransport(async () => {
+      if (!refresh) return connection;
+      asked++;
+      throw error;
+    }, 1000);
+    const handle = await new SandboxProcessesApi(transport).start("sleep 300");
+    await expect(handle.wait({ timeoutSec: 5 })).rejects.toMatchObject({
+      code: "incomplete_output",
+      cause: error,
+    });
+    expect(asked).toBe(1);
   });
 
   test("gives up when the window is over", async () => {

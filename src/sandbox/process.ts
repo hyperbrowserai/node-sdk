@@ -1,4 +1,5 @@
 import { performance } from "perf_hooks";
+import { setTimeout as pause } from "timers/promises";
 import { HyperbrowserError, ResponseDecodingError } from "../error";
 import { RuntimeSSEEvent, RuntimeSSEStream, RuntimeTransport } from "./base";
 import {
@@ -6,6 +7,7 @@ import {
   normalizeProcessResult,
   ProcessOutput,
   RawProcessResult,
+  StreamEnded,
   StreamResume,
   validateOutputLimit,
 } from "./process-output";
@@ -348,9 +350,6 @@ export class SandboxProcessHandle {
   private output: ProcessOutput | null = null;
   private collector: Promise<void> | null = null;
   private closeStream: (() => void) | null = null;
-  /** Runs between two attempts. Keeps the program alive only while someone waits. */
-  private pauseTimer: NodeJS.Timeout | null = null;
-  private waiting = 0;
   private readonly changed = new ChangeSignal();
 
   /** What a process started with `secrets`, `vault` or `onePassword` received. */
@@ -374,7 +373,7 @@ export class SandboxProcessHandle {
   private async collect(first: RuntimeSSEStream, signal?: AbortSignal): Promise<void> {
     const output = this.output as ProcessOutput;
     const resume = new StreamResume();
-    // Ends a request that disconnect() or the caller finds waiting for headers.
+    // Lets disconnect() and the caller end a pause or a request that waits for headers.
     const stop = new AbortController();
     const abort = () => stop.abort();
     signal?.addEventListener("abort", abort);
@@ -385,7 +384,6 @@ export class SandboxProcessHandle {
         try {
           if (stream === null) {
             if (signal?.aborted) throw requestAbortedError();
-            this.closeStream = abort;
             stream = await this.reopenStream(resume, stop.signal);
           }
           this.closeStream = stream.close;
@@ -396,12 +394,13 @@ export class SandboxProcessHandle {
           if (output.result !== null || output.error !== null) {
             return;
           }
-          broken = new Error("the stream ended before its completion event");
+          broken = new StreamEnded("the stream ended before its completion event");
         } catch (error) {
           broken = error;
         } finally {
           stream?.close();
           stream = null;
+          this.closeStream = abort;
         }
         if (output.error !== null) {
           return;
@@ -411,7 +410,7 @@ export class SandboxProcessHandle {
           output.error = output.streamFailure(broken);
           return;
         }
-        await this.pause(delay, signal);
+        await pause(delay, undefined, { ref: false, signal: stop.signal }).catch(() => undefined);
       }
     } finally {
       signal?.removeEventListener("abort", abort);
@@ -450,31 +449,13 @@ export class SandboxProcessHandle {
     }
   }
 
-  /** Wait between attempts. disconnect() and the caller's signal end it early. */
-  private pause(ms: number, signal?: AbortSignal): Promise<void> {
-    return new Promise((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        this.pauseTimer = null;
-        signal?.removeEventListener("abort", finish);
-        resolve();
-      };
-      const timer = setTimeout(finish, ms);
-      this.pauseTimer = timer;
-      if (this.waiting === 0) timer.unref();
-      signal?.addEventListener("abort", finish);
-      this.closeStream = finish;
-    });
-  }
-
+  /** Wait for the collector, which alone does not keep the program running between attempts. */
   private async nextChange(timeoutMs?: number): Promise<boolean> {
-    this.waiting += 1;
-    this.pauseTimer?.ref();
+    const keepAlive = setInterval(() => undefined, 2 ** 30);
     try {
       return await this.changed.wait(timeoutMs);
     } finally {
-      this.waiting -= 1;
-      if (this.waiting === 0) this.pauseTimer?.unref();
+      clearInterval(keepAlive);
     }
   }
 

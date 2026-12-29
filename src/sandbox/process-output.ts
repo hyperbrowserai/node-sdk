@@ -24,14 +24,29 @@ export const STREAM_RESUME = {
 };
 const RESUMABLE_STATUS_CODES = new Set([429, 502, 503, 504]);
 
+/** The stream ended cleanly, but without the command's completion event. */
+export class StreamEnded extends Error {}
+
+/** A connection that failed or broke, as node-fetch and Node's sockets report it. */
+const isTransportError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return false;
+  const { name, type, code } = error as Error & { type?: string; code?: string };
+  return (
+    name === "AbortError" || // Our own timeout for the headers.
+    type === "system" ||
+    /^(E[A-Z]+|HPE_\w+|ERR_SSL_\w+|ERR_STREAM_PREMATURE_CLOSE)$/.test(code ?? "")
+  );
+};
+
 /** Whether an error of the stream itself, not of its contents, may pass. */
 const isResumable = (error: unknown): boolean => {
-  if (!(error instanceof HyperbrowserError)) return true;
+  if (error instanceof StreamEnded) return true;
+  if (!(error instanceof HyperbrowserError)) return isTransportError(error);
   if (error.code === "request_aborted") return false;
-  const status = error.statusCode;
-  // A stream that breaks while being read keeps its successful status.
   return (
-    status === undefined || (status >= 200 && status < 300) || RESUMABLE_STATUS_CODES.has(status)
+    error.code === "stream_idle_timeout" ||
+    RESUMABLE_STATUS_CODES.has(error.statusCode ?? 0) ||
+    isTransportError(error.cause)
   );
 };
 
