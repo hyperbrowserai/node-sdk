@@ -33,6 +33,7 @@ import type {
   SandboxImageBuildListParams,
   SandboxImageBuildStatus,
   SandboxProcessResult,
+  SandboxRegion,
   SandboxImageListResponse,
   SandboxNetworkPolicy,
   SandboxRuntimeTarget,
@@ -380,5 +381,18 @@ describe("public type compatibility", () => {
     expectTypeOf<SessionProfile["persistNetworkCache"]>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<Session["duration"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<Session["proxyDataConsumed"]>().toEqualTypeOf<string | undefined>();
+  });
+});
+
+describe("sandbox regions", () => {
+  test("sandboxes accept Spot regions and regions added after this release", () => {
+    expectTypeOf<"us-central-spot">().toExtend<SandboxRegion>();
+    const params: CreateSandboxParams[] = [
+      { imageName: "node", region: "us-central-spot" },
+      { imageName: "node", region: "a-region-added-later" },
+    ];
+    expect(params).toHaveLength(2);
+    // Browser sessions keep their own closed list.
+    expectTypeOf<"us-central-spot">().not.toExtend<SessionRegion>();
   });
 });

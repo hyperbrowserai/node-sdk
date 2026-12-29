@@ -400,6 +400,7 @@ export {
   MetaComputerUseTaskStatus,
   JevComputerUseTaskStatus,
   SessionEventLogType,
+  SandboxRegion,
   SessionRegion,
   BrowserUseVersion,
   HyperAgentVersion,

@@ -1,6 +1,6 @@
 import type { Blob } from "buffer";
 import type { ReadableStream } from "node:stream/web";
-import { SessionRegion } from "./constants";
+import { SandboxRegion } from "./constants";
 import { SessionLaunchState, SessionStatus } from "./session";
 import type { VaultReference } from "./vault";
 
@@ -75,7 +75,7 @@ interface SandboxBase {
   jobId?: string | null;
   launchState?: SessionLaunchState | null;
   creditsUsed: number | null;
-  region: SessionRegion;
+  region: SandboxRegion;
   sessionUrl: string;
   duration: number;
   proxyBytesUsed?: number | null;
@@ -217,7 +217,7 @@ export interface SandboxVolumeMount {
 
 interface SandboxCreateCommonParams {
   runtimeClass?: "firecracker" | "gvisor-cpu";
-  region?: SessionRegion;
+  region?: SandboxRegion;
   enableRecording?: boolean;
   exposedPorts?: SandboxExposeParams[];
   mounts?: Record<string, SandboxVolumeMount>;
@@ -976,7 +976,7 @@ export type StartSandboxFromSnapshotParams = Extract<CreateSandboxParams, { snap
 export interface SandboxRuntimeSession {
   sandboxId: string;
   status: SandboxStatus;
-  region: SessionRegion;
+  region: SandboxRegion;
   token: string;
   tokenExpiresAt: string | null;
   runtime: SandboxRuntimeTarget;

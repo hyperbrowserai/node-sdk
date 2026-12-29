@@ -183,6 +183,23 @@ export type SessionRegion =
   | "us-west"
   | "us-east";
 
+/**
+ * Regions a sandbox can run in. The API adds regions between SDK releases, so
+ * any other string is accepted too. The `-spot` regions need Spot sandboxes
+ * enabled for the team.
+ */
+export type SandboxRegion =
+  | SessionRegion
+  | "us-central-spot"
+  | "us-east1-spot"
+  | "us-east4-spot"
+  | "us-east5-spot"
+  | "us-south1-spot"
+  | "us-west1-spot"
+  | "us-west3-spot"
+  | "us-west4-spot"
+  | (string & {});
+
 export type Country =
   | "AD"
   | "AE"
