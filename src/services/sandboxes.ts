@@ -848,6 +848,7 @@ export class SandboxesService extends BaseService {
         const pause = getWorkerWaitMs(error);
         if (pause === undefined || Date.now() + pause > deadline) throw error;
         await retryDelay(pause, options.signal);
+        if (Date.now() > deadline) throw error; // The computer slept.
         timeout = Math.max(this.timeout, WAITED_CREATE_TIMEOUT_MS);
       }
     }

@@ -89,6 +89,17 @@ describe("creating while no Spot worker has room", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  test("does not create a sandbox when it wakes up too late", async () => {
+    fetchMock.mockResolvedValueOnce(starting());
+    const now = vi.spyOn(Date, "now");
+    vi.mocked(retryDelay).mockImplementationOnce(async () => {
+      now.mockReturnValue(performance.timeOrigin + performance.now() + 3_600_000);
+    });
+    await expect(service().create(params)).rejects.toMatchObject({ code: "SPOT_WORKERS_STARTING" });
+    now.mockRestore();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   test("repeats the same request even if the caller changes its arrays", async () => {
     const denyOut = ["10.0.0.0/8"];
     fetchMock.mockResolvedValueOnce(starting()).mockResolvedValueOnce(created());
