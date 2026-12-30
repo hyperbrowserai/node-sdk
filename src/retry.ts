@@ -42,6 +42,29 @@ export const getRetryDelayMs = (failedAttempt: number): number => {
   return maximumDelay / 2 + Math.random() * (maximumDelay / 2);
 };
 
+/** A `Retry-After` header in seconds, at most one minute. */
+export const parseRetryAfterMs = (header: string | null | undefined): number | undefined => {
+  const seconds = Number(header?.trim() || NaN);
+  return seconds > 0 ? Math.min(seconds, 60) * 1000 : undefined;
+};
+
+export const DEFAULT_CREATE_WAIT_MS = 3 * 60_000;
+/** The first sandbox on a new worker starts slowest. Giving up early loses its ID. */
+export const WAITED_CREATE_TIMEOUT_MS = 2 * 60_000;
+
+/**
+ * How long to wait before creating again, if the API refused because no worker
+ * has room yet. It sends both `retryable` and `Retry-After` only when it created
+ * nothing. The 429 of the session limit has neither.
+ */
+export const getWorkerWaitMs = (error: unknown): number | undefined => {
+  if (!(error instanceof HyperbrowserError) || error.statusCode !== 429) return undefined;
+  const { retryable } = (error.details ?? {}) as { retryable?: unknown };
+  if (retryable !== true || error.retryAfterMs === undefined) return undefined;
+  // Never sooner than asked, and spread clients that were refused together.
+  return error.retryAfterMs * (1 + Math.random() / 4);
+};
+
 export const retryDelay = (
   ms: number,
   signal?: {
