@@ -978,6 +978,11 @@ export interface CreateSandboxOptions {
    * Defaults to three minutes. 0 fails at once.
    */
   maxWaitMs?: number;
+  /**
+   * Stops waiting for a worker. A create that was already sent is not cut off,
+   * because its sandbox may exist: the result still comes back.
+   */
+  signal?: AbortSignal;
 }
 export type StartSandboxFromSnapshotParams = Extract<CreateSandboxParams, { snapshotName: string }>;
 export interface SandboxRuntimeSession {

@@ -805,7 +805,8 @@ export class SandboxesService extends BaseService {
 
   /**
    * Creates a sandbox. While no Spot worker has room, this keeps trying for up to
-   * `maxWaitMs`, because a new worker takes about a minute to start.
+   * `maxWaitMs`, because a new worker takes about a minute to start. The last try
+   * can take up to two more minutes to answer.
    */
   async create(
     params: CreateSandboxParams & { gpu?: undefined },
@@ -823,8 +824,21 @@ export class SandboxesService extends BaseService {
     params: CreateSandboxParams,
     options: CreateSandboxOptions = {}
   ): Promise<SandboxHandle> {
-    const body = serializeCreateSandboxParams(params);
-    const deadline = Date.now() + (options.maxWaitMs ?? DEFAULT_CREATE_WAIT_MS);
+    const maxWaitMs = options.maxWaitMs ?? DEFAULT_CREATE_WAIT_MS;
+    if (typeof maxWaitMs !== "number" || !(maxWaitMs >= 0)) {
+      throw new HyperbrowserError("maxWaitMs must be a number of milliseconds, 0 or more");
+    }
+    // A copy, because the caller can change its arrays while this waits.
+    const body: ReturnType<typeof serializeCreateSandboxParams> = JSON.parse(
+      JSON.stringify(serializeCreateSandboxParams(params))
+    );
+    if (options.signal?.aborted) {
+      throw new HyperbrowserError("Request canceled", {
+        code: "request_aborted",
+        service: "control",
+      });
+    }
+    const deadline = Date.now() + maxWaitMs;
     let detail: SandboxDetail | undefined;
     let timeout: number | undefined;
     while (!detail) {
@@ -833,7 +847,7 @@ export class SandboxesService extends BaseService {
       } catch (error) {
         const pause = getWorkerWaitMs(error);
         if (pause === undefined || Date.now() + pause > deadline) throw error;
-        await retryDelay(pause);
+        await retryDelay(pause, options.signal);
         timeout = Math.max(this.timeout, WAITED_CREATE_TIMEOUT_MS);
       }
     }

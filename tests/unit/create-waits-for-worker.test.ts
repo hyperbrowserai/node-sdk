@@ -74,4 +74,37 @@ describe("creating while no Spot worker has room", () => {
     await expect(service().create(params)).rejects.toMatchObject({ statusCode: status });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  test("stops waiting when the caller aborts", async () => {
+    const real = await vi.importActual<typeof import("../../src/retry")>("../../src/retry");
+    vi.mocked(retryDelay).mockImplementationOnce(real.retryDelay);
+    fetchMock.mockImplementation(async () => starting());
+    const controller = new AbortController();
+    const create = service().create(params, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 20);
+    await expect(create).rejects.toMatchObject({ code: "request_aborted" });
+    await expect(service().create(params, { signal: controller.signal })).rejects.toMatchObject({
+      code: "request_aborted",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("repeats the same request even if the caller changes its arrays", async () => {
+    const denyOut = ["10.0.0.0/8"];
+    fetchMock.mockResolvedValueOnce(starting()).mockResolvedValueOnce(created());
+    vi.mocked(retryDelay).mockImplementationOnce(async () => {
+      denyOut.length = 0;
+    });
+    await service().create({ ...params, denyOut });
+    const [first, second] = fetchMock.mock.calls.map(([, init]) => init.body);
+    expect(second).toBe(first);
+    expect(JSON.parse(second).denyOut).toEqual(["10.0.0.0/8"]);
+  });
+
+  test.each([NaN, -1, "2000"])("refuses maxWaitMs %s", async (maxWaitMs) => {
+    await expect(
+      service().create(params, { maxWaitMs: maxWaitMs as number })
+    ).rejects.toThrow("maxWaitMs");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
