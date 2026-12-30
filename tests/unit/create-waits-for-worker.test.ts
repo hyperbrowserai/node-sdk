@@ -89,6 +89,20 @@ describe("creating while no Spot worker has room", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  test("a start from a snapshot takes the same options", async () => {
+    fetchMock.mockImplementation(async () => starting());
+    const controller = new AbortController();
+    controller.abort();
+    const start = (options: { maxWaitMs?: number; signal?: AbortSignal }) =>
+      service().startFromSnapshot({ snapshotName: "saved" }, options);
+    await expect(start({ maxWaitMs: 0 })).rejects.toMatchObject({ code: "SPOT_WORKERS_STARTING" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(start({ signal: controller.signal })).rejects.toMatchObject({
+      code: "request_aborted",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   test("does not create a sandbox when it wakes up too late", async () => {
     fetchMock.mockResolvedValueOnce(starting());
     const now = vi.spyOn(Date, "now");

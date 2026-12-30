@@ -855,9 +855,12 @@ export class SandboxesService extends BaseService {
     return this.attach(detail);
   }
 
-  async startFromSnapshot(params: StartSandboxFromSnapshotParams): Promise<FirecrackerSandboxHandle> {
+  async startFromSnapshot(
+    params: StartSandboxFromSnapshotParams,
+    options?: CreateSandboxOptions
+  ): Promise<FirecrackerSandboxHandle> {
     if (!params?.snapshotName) throw new HyperbrowserError("snapshotName is required");
-    return this.create(params);
+    return this.create(params, options);
   }
 
   async getRuntimeSession(id: string): Promise<SandboxRuntimeSession> {
