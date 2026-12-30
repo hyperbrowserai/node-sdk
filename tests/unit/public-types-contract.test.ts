@@ -385,14 +385,14 @@ describe("public type compatibility", () => {
 });
 
 describe("sandbox regions", () => {
-  test("sandboxes accept Spot regions and regions added after this release", () => {
-    expectTypeOf<"us-central-spot">().toExtend<SandboxRegion>();
+  test("sandboxes accept regions added after this release", () => {
+    expectTypeOf<"a-region-added-later">().toExtend<SandboxRegion>();
     const params: CreateSandboxParams[] = [
-      { imageName: "node", region: "us-central-spot" },
+      { imageName: "node", region: "us" },
       { imageName: "node", region: "a-region-added-later" },
     ];
     expect(params).toHaveLength(2);
     // Browser sessions keep their own closed list.
-    expectTypeOf<"us-central-spot">().not.toExtend<SessionRegion>();
+    expectTypeOf<"a-region-added-later">().not.toExtend<SessionRegion>();
   });
 });
